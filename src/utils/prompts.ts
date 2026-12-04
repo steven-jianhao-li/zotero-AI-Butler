@@ -1,6 +1,6 @@
 import deepReadPromptDefaults from "../defaults/prompts/deep-read.json";
 import { getString } from "./locale";
-import { getPref } from "./prefs";
+import { clearPref, getPref, setPref } from "./prefs";
 
 /**
  * ================================================================
@@ -1292,13 +1292,8 @@ export function getConfiguredLiteratureReviewPrompt(value?: string): string {
 // 文献综述表格填写相关功能
 // ================================================================
 
-/**
- * 默认的文献综述表格模板（Markdown 格式）
- *
- * 用户可在设置界面自定义此模板
- * LLM 会按此模板结构为每篇论文填写信息
- */
-export const DEFAULT_TABLE_TEMPLATE = `| 维度 | 内容 |
+// Older versions stored the full built-in template when saving settings.
+const TABLE_TEMPLATE_V1_ZH = `| 维度 | 内容 |
 |------|------|
 | 论文标题 | |
 | 作者 | |
@@ -1310,7 +1305,7 @@ export const DEFAULT_TABLE_TEMPLATE = `| 维度 | 内容 |
 | 局限性 | |
 | 与本研究的关联 | |`;
 
-export const DEFAULT_TABLE_TEMPLATE_EN = `| Dimension | Content |
+const TABLE_TEMPLATE_V1_EN = `| Dimension | Content |
 |------|------|
 | Paper title | |
 | Authors | |
@@ -1321,6 +1316,30 @@ export const DEFAULT_TABLE_TEMPLATE_EN = `| Dimension | Content |
 | Novelty | |
 | Limitations | |
 | Relevance to my research | |`;
+
+export const DEFAULT_TABLE_TEMPLATE = TABLE_TEMPLATE_V1_ZH.replace(
+  "| 发表年份 | |",
+  "| 发表年份 | |\n| 会议/期刊 | |",
+);
+export const DEFAULT_TABLE_TEMPLATE_EN = TABLE_TEMPLATE_V1_EN.replace(
+  "| Publication year | |",
+  "| Publication year | |\n| Conference / journal | |",
+);
+
+/** Upgrade untouched defaults once, so users can still remove the venue row. */
+export function migrateDefaultTableTemplate(): void {
+  if (getPref("tableTemplateVersion") >= 2) return;
+  const saved = getPref("tableTemplate");
+  if (
+    typeof saved === "string" &&
+    [TABLE_TEMPLATE_V1_ZH, TABLE_TEMPLATE_V1_EN].includes(
+      normalizePromptForDefaultComparison(saved),
+    )
+  ) {
+    clearPref("tableTemplate");
+  }
+  setPref("tableTemplateVersion", 2);
+}
 
 /**
  * 默认的逐篇填表提示词

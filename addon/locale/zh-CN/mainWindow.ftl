@@ -134,6 +134,7 @@ itempane-ai-section-sidenav =
 
 menuitem-literatureReview = AI管家文献综述
 menuitem-fillTable = AI管家填表
+menuitem-refreshTable = AI 管家刷新文献表格
 menuitem-clearCollectionAiNotes = 清空该分类 AI 管家笔记
 
 # Dashboard
@@ -274,6 +275,7 @@ literature-review-open-failed = 打开文献综述失败: { $error }
 table-fill-disabled = 表格功能已在设置中关闭
 table-fill-error-no-items = 请先选择要填表的文献
 table-fill-queue-added = 📋 已加入队列: { $count } 篇文献填表任务
+table-fill-queue-skipped = 已跳过 { $count } 篇文献。填表任务已在运行或已排队刷新，完成后可再次刷新。
 table-fill-failed = ❌ 填表失败: { $error }
 deep-read-queue-priority-added = 已将 1 个重分析任务加入高优队列
 deep-read-queue-normal-added = 已将 { $count } 个重分析任务加入普通队列，将按批次设置处理

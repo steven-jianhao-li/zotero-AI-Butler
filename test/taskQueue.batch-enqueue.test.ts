@@ -11,6 +11,7 @@ import {
   type TaskCompleteCallback,
 } from "../src/modules/taskQueue";
 import { TaskArtifacts } from "../src/modules/taskArtifacts";
+import { isContextMenuItemEnabled } from "../src/modules/uiCustomization";
 import { ContentExtractor } from "../src/modules/contentExtractor";
 import { LibraryScannerView } from "../src/modules/views/LibraryScannerView";
 import { TaskQueueView } from "../src/modules/views/TaskQueueView";
@@ -35,6 +36,10 @@ type QueueFixture = Pick<TaskQueueManager, keyof TaskQueueManager> & {
 };
 
 const queuePref = "extensions.zotero.aibutler.taskQueue";
+const finishedTableStatuses = [
+  TaskStatus.COMPLETED,
+  TaskStatus.FAILED,
+] as const;
 
 function paper(id: number): Zotero.Item {
   return {
@@ -204,6 +209,87 @@ describe("TaskQueue batch enqueue (#415)", function () {
       });
     }
   }
+
+  it("runs a single table refresh immediately and schedules multiple refreshes by batch size", async function () {
+    const manager = queue();
+    const ids = await manager.refreshTableTasks([paper(1), paper(2), paper(3)]);
+    expect(ids).to.deep.equal(["table-task-1", "table-task-2", "table-task-3"]);
+    expect(writes).to.have.length(1);
+    expect(executions).to.deep.equal([]);
+    await manager.executeNextBatch();
+    expect(executions).to.deep.equal(["table-task-1"]);
+    for (const id of ids)
+      expect(manager.getTask(id)?.options?.forceOverwrite).to.equal(true);
+
+    await manager.refreshTableTasks([paper(4)]);
+    expect(executions).to.deep.equal(["table-task-1", "table-task-4"]);
+  });
+
+  it("counts only accepted table refreshes and preserves an overwrite already queued", async function () {
+    const manager = queue();
+    const running = await manager.addTableFillTask(paper(1), false);
+    manager.tasks.get(running)!.status = TaskStatus.PROCESSING;
+    const pending = await manager.addTableFillTask(paper(2), false);
+
+    const ids = await manager.refreshTableTasks([paper(1), paper(2), paper(3)]);
+    expect(ids).to.deep.equal([pending, "table-task-3"]);
+    expect(manager.getTask(running)?.options?.forceOverwrite).not.to.equal(
+      true,
+    );
+    expect(await manager.addTableFillTask(paper(2), false)).to.equal(pending);
+    expect(manager.getTask(pending)?.options?.forceOverwrite).to.equal(true);
+    const writeCount = writes.length;
+    expect(await manager.refreshTableTasks([paper(1), paper(2)])).to.deep.equal(
+      [],
+    );
+    expect(writes).to.have.length(writeCount);
+    expect(executions).to.deep.equal([]);
+  });
+
+  for (const status of finishedTableStatuses) {
+    it(`accepts one simultaneous refresh of a ${status} table despite an older fill request`, async function () {
+      const manager = queue();
+      const item = paper(1);
+      const id = await manager.addTableFillTask(item, false);
+      manager.tasks.get(id)!.status = status;
+      let finishProbe!: () => void;
+      const delayedProbe = new Promise<void>((resolve) => {
+        finishProbe = resolve;
+      });
+      let firstProbe = true;
+      TaskArtifacts.probe = async () => {
+        if (firstProbe) {
+          firstProbe = false;
+          await delayedProbe;
+        }
+        return { exists: status === TaskStatus.FAILED };
+      };
+
+      const ordinaryFill = manager.addTableFillTask(item, false);
+      const accepted = await Promise.all([
+        manager.refreshTableTasks([item]),
+        manager.refreshTableTasks([item]),
+      ]);
+      finishProbe();
+      await ordinaryFill;
+
+      expect(accepted.flat()).to.deep.equal([id]);
+      expect(executions).to.deep.equal([id]);
+      expect(manager.getTask(id)?.status).to.equal(TaskStatus.PRIORITY);
+      expect(manager.getTask(id)?.options?.forceOverwrite).to.equal(true);
+    });
+  }
+
+  it("shows the table refresh menu only when both the feature and menu entry are enabled", function () {
+    const feature = `${config.prefsPrefix}.enableTableFeature`;
+    const menu = `${config.prefsPrefix}.contextMenuItemVisibility`;
+    expect(isContextMenuItemEnabled("refreshTable")).to.equal(true);
+    prefs.set(feature, false);
+    expect(isContextMenuItemEnabled("refreshTable")).to.equal(false);
+    prefs.set(feature, true);
+    prefs.set(menu, JSON.stringify({ refreshTable: false }));
+    expect(isContextMenuItemEnabled("refreshTable")).to.equal(false);
+  });
 
   it("yields to UI timers during large enqueues and blocks snapshot reloads and new batches", async function () {
     const manager = queue();

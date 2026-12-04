@@ -92,6 +92,8 @@ declare namespace _ZoteroTypes {
       "saveChatHistory": boolean;
       "openTaskPanelOnSummon": boolean;
       "enableTableFeature": boolean;
+      "tableTemplate": string;
+      "tableTemplateVersion": number;
       "contextMenuCollapsed": boolean;
       "contextMenuItemVisibility": string;
       "contextMenuItemOrder": string;

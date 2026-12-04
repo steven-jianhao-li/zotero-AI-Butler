@@ -78,6 +78,9 @@ declare namespace _ZoteroTypes {
       "pdfProcessMode": string;
       "pdfAttachmentMode": string;
       "autoDownloadMissingPdf": boolean;
+      "imageSummaryRequestMode": string;
+      "imageSummaryApiUrl": string;
+      "imageSummaryModel": string;
       "imageSummaryCustomHeaders": string;
       "imageSummaryRequestTimeoutSeconds": string;
       "imageSummaryAspectRatioEnabled": boolean;

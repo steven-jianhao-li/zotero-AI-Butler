@@ -104,6 +104,9 @@ pref("__prefsPrefix__.pdfAttachmentMode", "default"); // "default" 或 "all"
 pref("__prefsPrefix__.autoDownloadMissingPdf", true); // 缺失本地 PDF 时自动从 Zotero 云端下载
 
 // ==================== 一图总结配置 ====================
+pref("__prefsPrefix__.imageSummaryRequestMode", "gemini");
+pref("__prefsPrefix__.imageSummaryApiUrl", ""); // 留空时按请求模式选择官方端点
+pref("__prefsPrefix__.imageSummaryModel", ""); // 留空时按端点选择生图模型
 pref("__prefsPrefix__.imageSummaryCustomHeaders", ""); // 额外请求 Headers，JSON/Python dict 对象字符串
 pref("__prefsPrefix__.imageSummaryRequestTimeoutSeconds", "600"); // 生图请求超时，默认10分钟
 pref("__prefsPrefix__.imageSummaryAspectRatioEnabled", false); // 是否发送宽高比/size 参数

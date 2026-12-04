@@ -196,6 +196,40 @@ describe("ImageClient OpenAI compat response parsing", function () {
     expect(payload.response_format).to.equal(undefined);
   });
 
+  it("selects the image default for each endpoint and requests the matching response format", function () {
+    expect(ImageClient.defaultImageModel("gemini")).to.equal(
+      "gemini-3-pro-image",
+    );
+    const openai = ImageClient.defaultImageModel(
+      "openai",
+      "https://api.openai.com/v1/images/generations",
+    );
+    const qwen = ImageClient.defaultImageModel(
+      "openai",
+      "https://dashscope.aliyuncs.com/compatible-mode/v1/images/generations",
+    );
+    expect(openai).to.equal("gpt-image-2.6-flare");
+    expect(qwen).to.equal("qwen-image-3.0");
+    const payload = imageClientInternals.buildOpenAIImagePayload(
+      "test",
+      { model: openai, aspectRatio: "16:9", resolution: "4K" },
+      "images",
+    );
+    expect(payload.size).to.equal("3840x2160");
+    expect(payload).not.to.have.property("response_format");
+    expect(
+      imageClientInternals.buildOpenAIImagePayload(
+        "test",
+        { model: qwen, aspectRatio: "", resolution: "" },
+        "images",
+      ),
+    ).to.deep.equal({
+      model: qwen,
+      prompt: "test",
+      response_format: "b64_json",
+    });
+  });
+
   it("should parse custom image request headers from JSON", function () {
     const headers = imageClientInternals.parseCustomHeaders(
       '{"X-ModelScope-Async-Mode":"true"}',

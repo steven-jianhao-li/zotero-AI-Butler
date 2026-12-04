@@ -7,6 +7,7 @@
  * @author AI Butler Team
  */
 
+import modelDefaults from "../../../utils/modelDefaults.json";
 import { getPref, setPref } from "../../../utils/prefs";
 import { getString } from "../../../utils/locale";
 import {
@@ -70,8 +71,13 @@ export class ImageSummarySettingsPage {
       getString("settings-image-summary-api-description"),
     );
 
-    const requestModeValue =
-      (getPref("imageSummaryRequestMode" as any) as string) || "gemini";
+    const requestModeValue = ImageClient.resolveRequestMode(
+      getPref("imageSummaryRequestMode"),
+    );
+    const defaultModel = ImageClient.defaultImageModel(
+      requestModeValue,
+      getPref("imageSummaryApiUrl"),
+    );
     const requestModeSelect = createSelect(
       "imageSummaryRequestMode",
       [
@@ -103,6 +109,21 @@ export class ImageSummarySettingsPage {
         if (newVal === "gemini" && (isDefaultOpenAI || !cur)) {
           urlInput.value = "https://generativelanguage.googleapis.com";
         }
+        const modelInput = this.container.querySelector<HTMLInputElement>(
+          "#setting-imageSummaryModel",
+        );
+        if (modelInput) {
+          const nextDefault = ImageClient.defaultImageModel(
+            ImageClient.resolveRequestMode(newVal),
+            urlInput.value,
+          );
+          if (
+            !modelInput.value.trim() ||
+            modelInput.value === modelInput.placeholder
+          )
+            modelInput.value = nextDefault;
+          modelInput.placeholder = nextDefault;
+        }
         this.refreshEndpointPreviews();
       },
     );
@@ -130,7 +151,7 @@ export class ImageSummarySettingsPage {
       this.createEndpointFormGroup(
         getString("settings-image-summary-api-url"),
         "imageSummaryApiUrl",
-        (getPref("imageSummaryApiUrl" as any) as string) ||
+        getPref("imageSummaryApiUrl") ||
           (requestModeValue === "openai"
             ? "https://api.openai.com/v1/images/generations"
             : "https://generativelanguage.googleapis.com"),
@@ -159,11 +180,17 @@ export class ImageSummarySettingsPage {
         createInput(
           "imageSummaryModel",
           "text",
-          (getPref("imageSummaryModel" as any) as string) ||
-            "gemini-3-pro-image-preview",
-          "gemini-3-pro-image-preview",
+          getPref("imageSummaryModel")?.trim() || defaultModel,
+          defaultModel,
         ),
-        getString("settings-image-summary-model-help"),
+        getString("settings-image-summary-model-help", {
+          args: {
+            gemini: modelDefaults.geminiImageModel,
+            openai: modelDefaults.openaiImageModel,
+            qwen: modelDefaults.qwenImageModel,
+            agnes: modelDefaults.agnesImageModel,
+          },
+        }),
       ),
     );
 
@@ -950,7 +977,7 @@ export class ImageSummarySettingsPage {
       gemini: {
         requestMode: "gemini",
         apiUrl: "https://generativelanguage.googleapis.com",
-        model: "gemini-3-pro-image-preview",
+        model: modelDefaults.geminiImageModel,
         aspectRatioEnabled: true,
         aspectRatio: "16:9",
         resolutionEnabled: true,
@@ -959,7 +986,7 @@ export class ImageSummarySettingsPage {
       openai: {
         requestMode: "openai",
         apiUrl: "https://api.openai.com/v1/images/generations",
-        model: "gpt-image-1",
+        model: modelDefaults.openaiImageModel,
         aspectRatioEnabled: true,
         aspectRatio: "16:9",
         resolutionEnabled: true,
@@ -968,7 +995,7 @@ export class ImageSummarySettingsPage {
       agnes21: {
         requestMode: "openai",
         apiUrl: "https://apihub.agnes-ai.com/v1/images/generations",
-        model: "agnes-image-2.1-flash",
+        model: modelDefaults.agnesImageModel,
         aspectRatioEnabled: true,
         aspectRatio: "16:9",
         resolutionEnabled: true,
@@ -978,7 +1005,7 @@ export class ImageSummarySettingsPage {
         requestMode: "openai",
         apiUrl:
           "https://dashscope.aliyuncs.com/compatible-mode/v1/images/generations",
-        model: "qwen-image-2.0",
+        model: modelDefaults.qwenImageModel,
         aspectRatioEnabled: false,
         aspectRatio: "16:9",
         resolutionEnabled: false,
@@ -993,10 +1020,10 @@ export class ImageSummarySettingsPage {
     }
 
     // 应用预设是一次显式重置：直接写入 prefs 后重新渲染，确保页面和持久化配置同步。
-    setPref("imageSummaryRequestMode" as any, config.requestMode);
+    setPref("imageSummaryRequestMode", config.requestMode);
     setPref("imageSummaryApiKey" as any, "");
-    setPref("imageSummaryApiUrl" as any, config.apiUrl);
-    setPref("imageSummaryModel" as any, config.model);
+    setPref("imageSummaryApiUrl", config.apiUrl);
+    setPref("imageSummaryModel", config.model);
     setPref("imageSummaryCustomHeaders" as any, config.customHeaders || "");
     setPref("imageSummaryRequestTimeoutSeconds" as any, timeoutSeconds);
     setPref(
@@ -1106,7 +1133,7 @@ export class ImageSummarySettingsPage {
           (modeSelect as any).getValue?.() ||
           modeSelect.getAttribute("data-value") ||
           "gemini";
-        setPref("imageSummaryRequestMode" as any, modeValue);
+        setPref("imageSummaryRequestMode", modeValue);
       }
 
       const resolutionValue = this.getResolutionSettingValue();
@@ -1179,13 +1206,7 @@ export class ImageSummarySettingsPage {
    * 测试 API 连接
    */
   private async testConnection(): Promise<void> {
-    const modeEl = this.container.querySelector(
-      "#setting-imageSummaryRequestMode",
-    ) as HTMLElement | null;
-    const requestMode =
-      (modeEl as any)?.getValue?.() ||
-      modeEl?.getAttribute("data-value") ||
-      "gemini";
+    const requestMode = this.getImageRequestMode();
 
     const apiKey =
       (
@@ -1198,13 +1219,16 @@ export class ImageSummarySettingsPage {
         this.container.querySelector(
           "#setting-imageSummaryApiUrl",
         ) as HTMLInputElement
-      )?.value?.trim() || "https://generativelanguage.googleapis.com";
+      )?.value?.trim() ||
+      (requestMode === "openai"
+        ? "https://api.openai.com/v1/images/generations"
+        : "https://generativelanguage.googleapis.com");
     const model =
       (
         this.container.querySelector(
           "#setting-imageSummaryModel",
         ) as HTMLInputElement
-      )?.value?.trim() || "gemini-3-pro-image-preview";
+      )?.value?.trim() || ImageClient.defaultImageModel(requestMode, apiUrl);
     const customHeaders =
       (
         this.container.querySelector(
@@ -1256,7 +1280,7 @@ export class ImageSummarySettingsPage {
           apiKey,
           apiUrl,
           model,
-          requestMode: requestMode as any,
+          requestMode,
           customHeaders,
           requestTimeoutMs,
         },
@@ -1500,7 +1524,7 @@ export class ImageSummarySettingsPage {
         this.container.querySelector(
           "#setting-imageSummaryModel",
         ) as HTMLInputElement | null
-      )?.value?.trim() || "gemini-3-pro-image-preview";
+      )?.value?.trim() || ImageClient.defaultImageModel(mode, rawUrl);
 
     if (mode === "openai") {
       return this.toOpenAIImageEndpoint(rawUrl);
@@ -1537,7 +1561,7 @@ export class ImageSummarySettingsPage {
       (modeEl as any)?.getValue?.() ||
       modeEl?.getAttribute("data-value") ||
       "gemini";
-    return value === "openai" ? "openai" : "gemini";
+    return ImageClient.resolveRequestMode(value);
   }
 
   private toOpenAIImageEndpoint(url: string): string {

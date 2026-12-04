@@ -134,6 +134,7 @@ itempane-ai-section-sidenav =
 
 menuitem-literatureReview = AI Butler Literature Review
 menuitem-fillTable = AI Butler Fill Table
+menuitem-refreshTable = AI Butler Refresh Literature Table
 menuitem-clearCollectionAiNotes = Clear AI Butler Notes in Collection
 
 # Dashboard
@@ -274,6 +275,7 @@ literature-review-open-failed = Failed to open literature review: { $error }
 table-fill-disabled = Table filling is disabled in settings
 table-fill-error-no-items = Please select papers for table filling first
 table-fill-queue-added = 📋 Added to queue: table-filling tasks for { $count } papers
+table-fill-queue-skipped = Skipped { $count } because a table fill is running or a refresh is already queued. You can refresh again after it finishes.
 table-fill-failed = ❌ Table filling failed: { $error }
 deep-read-queue-priority-added = Added 1 deep-reading task to the priority queue
 deep-read-queue-normal-added = Added { $count } deep-reading tasks to the normal queue. They will be processed according to batch settings.

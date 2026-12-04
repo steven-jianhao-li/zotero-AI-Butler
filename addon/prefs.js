@@ -123,6 +123,8 @@ pref("__prefsPrefix__.windowHeight", "700");
 pref("__prefsPrefix__.saveChatHistory", true);
 pref("__prefsPrefix__.openTaskPanelOnSummon", false);
 pref("__prefsPrefix__.enableTableFeature", true);
+pref("__prefsPrefix__.tableTemplate", "");
+pref("__prefsPrefix__.tableTemplateVersion", 1);
 pref("__prefsPrefix__.contextMenuCollapsed", false);
 pref(
   "__prefsPrefix__.contextMenuItemVisibility",

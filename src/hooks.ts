@@ -65,6 +65,7 @@ import { LLMEndpointManager } from "./modules/llmEndpointManager";
 import { promptLegacyAiNoteRenameIfNeeded } from "./modules/legacyAiNoteMigration";
 import {
   getDefaultSummaryPrompt,
+  migrateDefaultTableTemplate,
   PROMPT_VERSION,
   shouldUpdatePrompt,
 } from "./utils/prompts";
@@ -107,6 +108,7 @@ async function onStartup() {
   // 初始化插件默认配置
   // 确保即使用户首次使用,也能有合理的默认设置
   initializeDefaultPrefsOnStartup();
+  migrateDefaultTableTemplate();
 
   // 注册插件偏好设置面板
   // 用户可以通过 Zotero 设置界面访问和修改插件配置
@@ -382,6 +384,7 @@ const CONTEXT_MENU_DOM_IDS: Record<ContextMenuItemId, string> = {
   dashboard: "zotero-itemmenu-ai-butler-dashboard",
   imageSummary: "zotero-itemmenu-ai-butler-image-summary",
   mindmap: "zotero-itemmenu-ai-butler-mindmap",
+  refreshTable: "zotero-itemmenu-ai-butler-refresh-table",
   chatWithAI: "zotero-itemmenu-ai-butler-chat",
   literatureReview: "zotero-collectionmenu-ai-butler-literature-review",
   clearCollectionAiNotes:
@@ -1268,6 +1271,20 @@ function registerContextMenuItem(win?: Window) {
         },
         getVisibility: () =>
           isContextMenuItemEnabled("mindmap") && isRegularItemSelection(),
+      },
+    },
+    refreshTable: {
+      scope: "item",
+      options: {
+        tag: "menuitem",
+        id: CONTEXT_MENU_DOM_IDS.refreshTable,
+        label: getString("menuitem-refreshTable"),
+        icon: menuIcon,
+        commandListener: async () => {
+          await handleRefreshTable();
+        },
+        getVisibility: () =>
+          isContextMenuItemEnabled("refreshTable") && isRegularItemSelection(),
       },
     },
     chatWithAI: {
@@ -2696,12 +2713,12 @@ function createDialogCheckbox(
 }
 
 /**
- * 处理填表请求
+ * 刷新文献表格
  *
- * 当用户在文献右键点击"AI管家填表"时触发
- * 为选中文献的 PDF 附件进行填表
+ * 当用户在文献右键点击"AI管家刷新文献表格"时触发
+ * 为选中文献的 PDF 附件重新填表，已有表格强制覆盖
  */
-async function handleFillTable() {
+async function handleRefreshTable() {
   if (!isTableFeatureEnabled()) {
     new ztoolkit.ProgressWindow("AI Butler", {
       closeOnClick: true,
@@ -2715,8 +2732,10 @@ async function handleFillTable() {
     return;
   }
 
-  const items = Zotero.getActiveZoteroPane()?.getSelectedItems() ?? [];
-  if (!items || items.length === 0) {
+  const items = (Zotero.getActiveZoteroPane()?.getSelectedItems() ?? []).filter(
+    (item) => item.isRegularItem(),
+  );
+  if (items.length === 0) {
     new ztoolkit.ProgressWindow("AI Butler", {
       closeOnClick: true,
       closeTime: 3000,
@@ -2730,13 +2749,9 @@ async function handleFillTable() {
   }
 
   try {
-    const { TaskQueueManager } = await import("./modules/taskQueue");
-    const manager = TaskQueueManager.getInstance();
-
-    for (const item of items) {
-      if (!item.isRegularItem()) continue;
-      await manager.addTableFillTask(item);
-    }
+    const taskIds =
+      await TaskQueueManager.getInstance().refreshTableTasks(items);
+    const skipped = items.length - taskIds.length;
 
     // 打开主窗口并切换到任务队列标签页
     const mainWin = MainWindow.getInstance();
@@ -2747,17 +2762,27 @@ async function handleFillTable() {
       ztoolkit.log("[AI-Butler] 刷新任务队列视图失败:", e);
     }
 
-    new ztoolkit.ProgressWindow("AI Butler", {
+    const progressWin = new ztoolkit.ProgressWindow("AI Butler", {
       closeOnClick: true,
       closeTime: 4000,
-    })
-      .createLine({
+    });
+    if (taskIds.length > 0) {
+      progressWin.createLine({
         text: getString("table-fill-queue-added", {
-          args: { count: items.length },
+          args: { count: taskIds.length },
         }),
         type: "success",
-      })
-      .show();
+      });
+    }
+    if (skipped > 0) {
+      progressWin.createLine({
+        text: getString("table-fill-queue-skipped", {
+          args: { count: skipped },
+        }),
+        type: "default",
+      });
+    }
+    progressWin.show();
   } catch (error: any) {
     ztoolkit.log("[AI-Butler] 填表失败:", error);
     new ztoolkit.ProgressWindow("AI Butler", {

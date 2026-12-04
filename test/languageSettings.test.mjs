@@ -185,6 +185,40 @@ test("untouched saved table settings follow the selected prompt language", () =>
   );
 });
 
+for (const [language, yearRow, venueRow] of [
+  ["zh-CN", "| 发表年份 | |", "| 会议/期刊 | |"],
+  ["en-US", "| Publication year | |", "| Conference / journal | |"],
+]) {
+  test(`upgrades the saved ${language} default once and respects later venue edits`, () => {
+    const { prefs, prompts, openTableSettings } = settingsFixture({
+      promptLanguage: language,
+    });
+    const current = prompts.getDefaultTableTemplate();
+    assert.ok(current.includes(yearRow + "\n" + venueRow + "\n"));
+    const previous = current.replace("\n" + venueRow, "");
+    prefs.set("tableTemplate", previous.replaceAll("\n", "\r\n"));
+    prompts.migrateDefaultTableTemplate();
+    const settings = openTableSettings();
+    assert.equal(settings.editors[0].value, current);
+
+    settings.editors[0].value = previous;
+    settings.save();
+    prompts.migrateDefaultTableTemplate();
+    assert.equal(openTableSettings().editors[0].value, previous);
+  });
+}
+
+test("preserves a customized older table during the venue upgrade", () => {
+  const custom = "| 维度 | 内容 |\n|------|------|\n| 数据集 | |";
+  const { prefs, prompts, openTableSettings } = settingsFixture({
+    promptLanguage: "en-US",
+    tableTemplate: custom,
+  });
+  prompts.migrateDefaultTableTemplate();
+  assert.equal(prefs.get("tableTemplate"), custom);
+  assert.equal(openTableSettings().editors[0].value, custom);
+});
+
 test("edited table settings survive saving and reopening in another prompt language", () => {
   const { openTableSettings, change } = settingsFixture({
     promptLanguage: "zh-CN",

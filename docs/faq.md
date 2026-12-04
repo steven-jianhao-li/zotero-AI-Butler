@@ -52,9 +52,8 @@ Google AI Studio 免费层级对 API 调用有配额限制，不同模型的限�
 3. 查看当前免费层级支持的模型（如 `gemini-2.0-flash`）
 4. 在插件中修改模型名称为支持的模型
 
-![AI Studio 免费层级模型](images/faq-gemini-free-tier.png)
+![AI Studio 免费层级模型](images/api-config-gemini-rate-limits.png)
 
-<!-- 占位图：展示 AI Studio 速率限制页面，显示免费层级支持的模型 -->
 <!-- 截图时间：2025年12月22日 -->
 
 > ⚠️ **注意**：上图截取于 2025 年 12 月 22 日，Google 可能随时调整政策，请以实际页面为准。
@@ -88,9 +87,7 @@ Google AI Studio 免费层级对 API 调用有配额限制，不同模型的限�
 
 新版 AI 管家已将总结、思维导图、填表、文献综述和后续追问统一接入 LLM 输入中间件。每个模型都可以在 **模型平台** 页面单独覆盖 PDF 处理方式；如果仍选择 Base64，插件会按当前 Provider 的 Base64 请求结构发送 PDF，不会静默改成文本模式。
 
-![切换 PDF 处理模式](images/faq-switch-pdf-mode.png)
-
-<!-- 占位图：展示 PDF 处理模式切换界面 -->
+![旧版设置中的 PDF 处理模式下拉框](images/quick-start-google-gemini-api-test.png)
 
 ---
 

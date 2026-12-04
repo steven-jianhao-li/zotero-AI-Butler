@@ -204,7 +204,7 @@ In Zotero's right-side item information pane, AI Butler automatically displays A
 
 - **Sidebar follow-up questions**:
   - **Full follow-up (save history)**: open the chat window for deeper questions; the conversation is saved to the note.
-  - **Quick question (do not save history)**: temporary questions without saving conversation history.
+  - **Quick follow-up** lets you ask in the sidebar, copy a reply, or save a question and its answer to a note.
 
 ![Sidebar follow-up](./assets/images/侧边栏追问.png)
 

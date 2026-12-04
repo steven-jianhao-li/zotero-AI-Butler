@@ -49,7 +49,7 @@ Google AI Studio 免费层级对 API 调用有配额限制，不同模型的限�
 
 1. 访问 [AI Studio 用量页面](https://aistudio.google.com/usage)
 2. 点击 **"速率限制"** → **"所有模型"**
-3. 查看当前免费层级支持的模型（如 `gemini-2.0-flash`）
+3. 查看当前免费层级支持的模型
 4. 在插件中修改模型名称为支持的模型
 
 ![AI Studio 免费层级模型](images/api-config-gemini-rate-limits.png)

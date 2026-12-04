@@ -1,6 +1,8 @@
+import modelDefaults from "../../utils/modelDefaults.json";
 import { SYSTEM_ROLE_PROMPT, buildUserMessage } from "../../utils/prompts";
 import { ILlmProvider, PdfFileInfo } from "./ILlmProvider";
 import {
+  connectionTestTokenLimit,
   formatConnectionTestSuccess,
   getConnectionTestInput,
 } from "./shared/connectionTest";
@@ -55,7 +57,7 @@ export class VolcanoArkProvider implements ILlmProvider {
       options.apiUrl || "https://ark.cn-beijing.volces.com/api/v3/responses"
     ).replace(/\/$/, "");
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "doubao-seed-1-6-251015").trim();
+    const model = options.model?.trim() || modelDefaults.volcanoArkModel;
     const temperature = options.temperature ?? 0.7;
     const maxTokens = options.maxTokens;
 
@@ -146,7 +148,7 @@ export class VolcanoArkProvider implements ILlmProvider {
       options.apiUrl || "https://ark.cn-beijing.volces.com/api/v3/responses"
     ).replace(/\/$/, "");
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "doubao-seed-1-6-251015").trim();
+    const model = options.model?.trim() || modelDefaults.volcanoArkModel;
     const temperature = options.temperature ?? 0.7;
 
     if (!baseUrl) throw new Error(providerMissingApiUrl("Volcano Ark"));
@@ -238,7 +240,7 @@ export class VolcanoArkProvider implements ILlmProvider {
       options.apiUrl || "https://ark.cn-beijing.volces.com/api/v3/responses"
     ).replace(/\/$/, "");
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "doubao-seed-1-6-251015").trim();
+    const model = options.model?.trim() || modelDefaults.volcanoArkModel;
     if (!baseUrl) throw new Error(providerMissingApiUrl("Volcano Ark"));
     if (!apiKey) throw new Error(providerMissingApiKey("Volcano Ark"));
 
@@ -272,7 +274,7 @@ export class VolcanoArkProvider implements ILlmProvider {
           content: userContent,
         },
       ],
-      max_output_tokens: 16,
+      max_output_tokens: options.maxTokens ?? connectionTestTokenLimit(model),
       temperature: 0.1,
     };
     const payloadStr = JSON.stringify(payload, null, 2);
@@ -473,7 +475,7 @@ export class VolcanoArkProvider implements ILlmProvider {
       options.apiUrl || "https://ark.cn-beijing.volces.com/api/v3/responses"
     ).replace(/\/$/, "");
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "doubao-seed-1-6-251015").trim();
+    const model = options.model?.trim() || modelDefaults.volcanoArkModel;
     const temperature = options.temperature ?? 0.7;
     const maxTokens = options.maxTokens;
 

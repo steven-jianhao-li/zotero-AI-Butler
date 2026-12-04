@@ -33,13 +33,21 @@ export function resolveReasoningEffort(
   return setting === "default" ? undefined : setting;
 }
 
-export function isOpenAIReasoningModel(model: string): boolean {
-  const id = model
+function openAIModelId(model: string): string {
+  return model
     .trim()
     .toLowerCase()
-    .replace(/^models\//, "");
+    .replace(/^(?:(?:models|openai)\/)+/, "");
+}
+
+export function isGPT6Model(model: string): boolean {
+  return /^gpt-6(?:[.-]|$)/.test(openAIModelId(model));
+}
+
+export function isOpenAIReasoningModel(model: string): boolean {
+  const id = openAIModelId(model);
   return (
-    /^gpt-5(?:[.-]|$)/.test(id) ||
+    /^gpt-[56](?:[.-]|$)/.test(id) ||
     /^o\d(?:[.-]|$)/.test(id) ||
     /^codex(?:[.-]|$)/.test(id)
   );
@@ -52,7 +60,11 @@ export function resolveOpenAIReasoningEffort(
   const effort = resolveReasoningEffort(value);
   if (!effort || !isOpenAIReasoningModel(model)) return undefined;
 
-  if (/^gpt-5-pro(?:[.-]|$)/i.test(model.trim())) {
+  const id = openAIModelId(model);
+  if (isGPT6Model(id) && effort === "minimal") return "low";
+  if (/^gpt-6\.2-(?:sol|astra)(?:-|$)/.test(id) && effort === "none")
+    return "low";
+  if (/^gpt-5-pro(?:[.-]|$)/.test(id)) {
     return "high";
   }
 

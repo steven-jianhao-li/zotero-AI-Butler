@@ -1,6 +1,9 @@
+import { openAISamplingParams } from "./shared/generationParams";
+import modelDefaults from "../../utils/modelDefaults.json";
 import { SYSTEM_ROLE_PROMPT, buildUserMessage } from "../../utils/prompts";
 import { ILlmProvider } from "./ILlmProvider";
 import {
+  connectionTestTokenLimit,
   formatConnectionTestSuccess,
   getConnectionTestInput,
 } from "./shared/connectionTest";
@@ -81,7 +84,7 @@ export class OpenAIProvider implements ILlmProvider {
   ): Promise<LLMProviderResult> {
     const apiKey = (options.apiKey || "").trim();
     const apiUrl = (options.apiUrl || "").trim();
-    const model = (options.model || "gpt-4o").trim();
+    const model = options.model?.trim() || modelDefaults.openaiApiModel;
     if (!apiUrl) throw new Error(providerMissingApiUrl());
     if (!apiKey) throw new Error(providerMissingApiKey());
     const responses = isBase64 || /\/responses\/?$/i.test(apiUrl);
@@ -108,9 +111,7 @@ export class OpenAIProvider implements ILlmProvider {
     const payload: Record<string, unknown> = responses
       ? { model, input: messages }
       : { model, messages };
-    if (options.temperature !== undefined)
-      payload.temperature = options.temperature;
-    if (options.topP !== undefined) payload.top_p = options.topP;
+    Object.assign(payload, openAISamplingParams(model, options));
     if (options.maxTokens !== undefined) {
       if (responses) payload.max_output_tokens = options.maxTokens;
       else
@@ -162,7 +163,7 @@ export class OpenAIProvider implements ILlmProvider {
   async testConnection(options: LLMOptions): Promise<string> {
     const apiKey = (options.apiKey || "").trim();
     const apiUrl = (options.apiUrl || "").trim();
-    const model = (options.model || "gpt-5").trim();
+    const model = options.model?.trim() || modelDefaults.openaiApiModel;
     if (!apiUrl) throw new Error(providerMissingApiUrl());
     if (!apiKey) throw new Error(providerMissingApiKey());
 
@@ -195,7 +196,7 @@ export class OpenAIProvider implements ILlmProvider {
           content: userContent,
         },
       ],
-      max_output_tokens: options.maxTokens ?? 16,
+      max_output_tokens: options.maxTokens ?? connectionTestTokenLimit(model),
       stream: false,
     } as any;
     this.applyResponsesReasoning(payload, model, options);
@@ -324,7 +325,7 @@ export class OpenAIProvider implements ILlmProvider {
   ): Promise<LLMProviderResult> {
     const apiKey = (options.apiKey || "").trim();
     const apiUrl = (options.apiUrl || "").trim();
-    const model = (options.model || "gpt-4o").trim();
+    const model = options.model?.trim() || modelDefaults.openaiApiModel;
 
     if (!apiUrl) throw new Error(providerMissingApiUrl());
     if (!apiKey) throw new Error(providerMissingApiKey());
@@ -376,9 +377,7 @@ export class OpenAIProvider implements ILlmProvider {
     const payload = { model, input, stream: true } as any;
     this.applyResponsesReasoning(payload, model, options);
 
-    if (options.temperature !== undefined)
-      payload.temperature = options.temperature;
-    if (options.topP !== undefined) payload.top_p = options.topP;
+    Object.assign(payload, openAISamplingParams(model, options));
     if (options.maxTokens !== undefined)
       payload.max_output_tokens = options.maxTokens;
     payload.input.push(...history);

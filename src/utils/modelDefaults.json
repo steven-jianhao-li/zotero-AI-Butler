@@ -1,0 +1,8 @@
+{
+  "openaiApiModel": "gpt-6.2-sol",
+  "openaiCompatModel": "gpt-6-luna",
+  "geminiModel": "gemini-3.8-flash",
+  "anthropicModel": "claude-sonnet-5-5",
+  "volcanoArkModel": "doubao-seed-2-0-lite-260428",
+  "deepseekModel": "deepseek-flash"
+}

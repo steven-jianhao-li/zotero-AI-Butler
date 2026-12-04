@@ -1,6 +1,9 @@
+import { geminiGenerationConfig } from "./shared/generationParams";
+import modelDefaults from "../../utils/modelDefaults.json";
 import { SYSTEM_ROLE_PROMPT, buildUserMessage } from "../../utils/prompts";
 import { ILlmProvider } from "./ILlmProvider";
 import {
+  connectionTestTokenLimit,
   formatConnectionTestSuccess,
   getConnectionTestInput,
 } from "./shared/connectionTest";
@@ -51,52 +54,24 @@ export class GeminiProvider implements ILlmProvider {
       options.apiUrl || "https://generativelanguage.googleapis.com"
     ).replace(/\/$/, "");
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "gemini-2.5-pro").trim();
-    const temperature = options.temperature ?? 0.7;
-    const topP = options.topP ?? 1.0;
-    const maxTokens = options.maxTokens ?? 4096;
-
+    const model = options.model?.trim() || modelDefaults.geminiModel;
     if (!baseUrl) throw new Error(providerMissingApiUrl("Gemini"));
     if (!apiKey) throw new Error(providerMissingApiKey("Gemini"));
     throwIfAborted(options.abortSignal);
 
     const endpoint = `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
 
-    let payload: any;
-    if (isBase64) {
-      const generationConfig: any = {};
-      if (options.temperature !== undefined)
-        generationConfig.temperature = temperature;
-      if (options.topP !== undefined) generationConfig.topP = topP;
-      if (options.maxTokens !== undefined)
-        generationConfig.maxOutputTokens = maxTokens;
-      payload = {
-        generationConfig,
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { text: prompt || "" },
-              { inlineData: { mimeType: "application/pdf", data: content } },
-            ],
-          },
-        ],
-        systemInstruction: { parts: [{ text: SYSTEM_ROLE_PROMPT }] },
-      };
-    } else {
-      const userContent = buildUserMessage(prompt || "", content);
-      const generationConfig: any = {};
-      if (options.temperature !== undefined)
-        generationConfig.temperature = temperature;
-      if (options.topP !== undefined) generationConfig.topP = topP;
-      if (options.maxTokens !== undefined)
-        generationConfig.maxOutputTokens = maxTokens;
-      payload = {
-        generationConfig,
-        contents: [{ role: "user", parts: [{ text: userContent }] }],
-        systemInstruction: { parts: [{ text: SYSTEM_ROLE_PROMPT }] },
-      };
-    }
+    const parts = isBase64
+      ? [
+          { text: prompt || "" },
+          { inlineData: { mimeType: "application/pdf", data: content } },
+        ]
+      : [{ text: buildUserMessage(prompt || "", content) }];
+    const payload = {
+      generationConfig: geminiGenerationConfig(model, options),
+      contents: [{ role: "user", parts }],
+      systemInstruction: { parts: [{ text: SYSTEM_ROLE_PROMPT }] },
+    };
 
     return requestLLMText({
       protocol: "gemini",
@@ -106,7 +81,7 @@ export class GeminiProvider implements ILlmProvider {
         { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         options.customHeaders,
       ),
-      payload: payload,
+      payload,
       options,
       onProgress,
     });
@@ -123,8 +98,7 @@ export class GeminiProvider implements ILlmProvider {
       options.apiUrl || "https://generativelanguage.googleapis.com"
     ).replace(/\/$/, "");
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "gemini-2.5-pro").trim();
-    const temperature = options.temperature ?? 0.7;
+    const model = options.model?.trim() || modelDefaults.geminiModel;
 
     if (!baseUrl) throw new Error(providerMissingApiUrl("Gemini"));
     if (!apiKey) throw new Error(providerMissingApiKey("Gemini"));
@@ -166,13 +140,8 @@ export class GeminiProvider implements ILlmProvider {
       }
     }
 
-    const genCfg: any = {};
-    if (options.temperature !== undefined) genCfg.temperature = temperature;
-    if (options.maxTokens !== undefined)
-      genCfg.maxOutputTokens = options.maxTokens;
-    if (options.topP !== undefined) genCfg.topP = options.topP;
-    const payload: any = {
-      generationConfig: genCfg,
+    const payload = {
+      generationConfig: geminiGenerationConfig(model, options),
       contents,
       systemInstruction: { parts: [{ text: SYSTEM_ROLE_PROMPT }] },
     };
@@ -185,7 +154,7 @@ export class GeminiProvider implements ILlmProvider {
         { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         options.customHeaders,
       ),
-      payload: payload,
+      payload,
       options,
       onProgress,
     });
@@ -214,7 +183,7 @@ export class GeminiProvider implements ILlmProvider {
       options.apiUrl || "https://generativelanguage.googleapis.com"
     ).replace(/\/$/, "");
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "gemini-2.5-pro").trim();
+    const model = options.model?.trim() || modelDefaults.geminiModel;
     if (!baseUrl) throw new Error(providerMissingApiUrl("Gemini"));
     if (!apiKey) throw new Error(providerMissingApiKey("Gemini"));
 
@@ -237,7 +206,11 @@ export class GeminiProvider implements ILlmProvider {
         },
       ],
       systemInstruction: { parts: [{ text: SYSTEM_ROLE_PROMPT }] },
-      generationConfig: { temperature: 0.1, topP: 1.0, maxOutputTokens: 16 },
+      generationConfig: geminiGenerationConfig(model, {
+        temperature: 0.1,
+        topP: 1.0,
+        maxTokens: options.maxTokens ?? connectionTestTokenLimit(model),
+      }),
     };
     const payloadStr = JSON.stringify(payload, null, 2);
 
@@ -499,10 +472,7 @@ export class GeminiProvider implements ILlmProvider {
       options.apiUrl || "https://generativelanguage.googleapis.com"
     ).replace(/\/$/, "");
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "gemini-2.5-pro").trim();
-    const temperature = options.temperature ?? 0.7;
-    const topP = options.topP ?? 1.0;
-    const maxTokens = options.maxTokens ?? 8192;
+    const model = options.model?.trim() || modelDefaults.geminiModel;
 
     if (!baseUrl) throw new Error(providerMissingApiUrl("Gemini"));
     if (!apiKey) throw new Error(providerMissingApiKey("Gemini"));
@@ -544,16 +514,8 @@ export class GeminiProvider implements ILlmProvider {
     // 构建请求
     const endpoint = `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
 
-    // 条件性地添加配置参数（与 generateSummary 保持一致）
-    const generationConfig: any = {};
-    if (options.temperature !== undefined)
-      generationConfig.temperature = temperature;
-    if (options.topP !== undefined) generationConfig.topP = topP;
-    if (options.maxTokens !== undefined)
-      generationConfig.maxOutputTokens = maxTokens;
-
     const payload = {
-      generationConfig,
+      generationConfig: geminiGenerationConfig(model, options),
       contents: [
         {
           role: "user",
@@ -578,7 +540,7 @@ export class GeminiProvider implements ILlmProvider {
         { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         options.customHeaders,
       ),
-      payload: payload,
+      payload,
       options,
       onProgress,
     });

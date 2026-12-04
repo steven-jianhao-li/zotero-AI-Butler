@@ -1,3 +1,4 @@
+import modelDefaults from "../utils/modelDefaults.json";
 import { getPref, setPref, clearPref } from "../utils/prefs";
 import { getString } from "../utils/locale";
 import { DEFAULT_NOTE_EXPORT_FILENAME_TEMPLATE } from "./noteExportNaming";
@@ -105,7 +106,8 @@ function updatePrefsUI(win: Window) {
   const openaiApiUrl =
     (getPref("openaiApiUrl") as string) ||
     "https://api.openai.com/v1/responses";
-  const openaiApiModel = (getPref("openaiApiModel") as string) || "gpt-5";
+  const openaiApiModel =
+    (getPref("openaiApiModel") as string) || modelDefaults.openaiApiModel;
   const temperature = (getPref("temperature") as string) || "0.7";
   const defaultPrompt = getDefaultSummaryPrompt();
   const savedPrompt = getPref("summaryPrompt") as string;
@@ -223,7 +225,7 @@ function initializeDefaultPrefs() {
   const defaults: Record<string, any> = {
     openaiApiKey: "",
     openaiApiUrl: "https://api.openai.com/v1/responses",
-    openaiApiModel: "gpt-5",
+    openaiApiModel: modelDefaults.openaiApiModel,
     temperature: "0.7",
     reasoningEffort: "default",
     stream: true,
@@ -371,7 +373,8 @@ function migrateToGlobalOnce() {
     const openaiApiKey = pick("openaiApiKey") || "";
     const openaiApiUrl =
       pick("openaiApiUrl") || "https://api.openai.com/v1/responses";
-    const openaiApiModel = pick("openaiApiModel") || "gpt-5";
+    const openaiApiModel =
+      pick("openaiApiModel") || modelDefaults.openaiApiModel;
 
     setPref("openaiApiKey", openaiApiKey);
     setPref("openaiApiUrl", openaiApiUrl);

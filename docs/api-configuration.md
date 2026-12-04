@@ -35,7 +35,7 @@ AI 管家目前支持以下 7 种 API 接入方式：
 1. 打开 **AI 管家仪表盘** → **快捷设置**
 2. 进入 **模型平台** 页面，添加或展开 **Gemini**
 3. 粘贴 API 密钥
-4. 模型名称填写（例如：`gemini-2.5-flash`、`gemini-3-flash-preview` 等，确保模型名称正确，模型名称可从[Google Gemini API 文档](https://ai.google.dev/gemini-api/docs/models)获取）
+4. 模型名称填写（例如：`gemini-3.8-flash`，确保模型名称正确，模型名称可从[Google Gemini API 文档](https://ai.google.dev/gemini-api/docs/models)获取）
 5. 点击 **"测试连接"**
 
 ![Gemini API 配置](images/quick-start-google-gemini-api-config.png)
@@ -76,7 +76,7 @@ Google AI Studio 免费层级对不同模型有不同的速率限制。查看可
 1. 打开 **AI 管家仪表盘** → **快捷设置**
 2. 进入 **模型平台** 页面，添加或展开 **OpenAI**
 3. 粘贴 API 密钥
-4. 模型名称填写（从 [官方模型列表](https://platform.openai.com/docs/models) 获取，模型名在Snapshots下，例如：`gpt-5.2`、`gpt-5-mini`）
+4. 模型名称填写（从 [官方模型列表](https://platform.openai.com/docs/models) 获取，模型名在Snapshots下，例如：`gpt-6.2-sol`）
 5. 如使用支持推理的 GPT / o 系列模型，可在 **模型平台** 页面展开对应模型详情并调整 **思维链长度**；OpenAI 官方端点默认使用 **斟酌**
 6. 点击 **"测试连接"**
 
@@ -104,12 +104,14 @@ Google AI Studio 免费层级对不同模型有不同的速率限制。查看可
 1. 打开 **AI 管家仪表盘** → **快捷设置**
 2. 进入 **模型平台** 页面，添加或展开 **Anthropic**
 3. 粘贴 API 密钥
-4. 模型名称填写（从 [官方模型列表](https://platform.claude.com/docs/en/about-claude/models/overview) 获取，例如：`claude-opus-4-5`）
+4. 模型名称填写（从 [官方模型列表](https://platform.claude.com/docs/en/about-claude/models/overview) 获取，例如：`claude-sonnet-5-5`）
 5. 点击 **"测试连接"**
 
 ---
 
 ## OpenAI 兼容接口（第三方平台）
+
+首次安装默认使用 OpenAI 的 Chat Completions 地址和 `gpt-6-luna`。切换到第三方服务时，请填写该平台提供的模型 ID。
 
 许多第三方 AI 服务商提供兼容 OpenAI Chat Completions 格式的 API。配置时需要从各平台官方文档获取：
 
@@ -150,7 +152,9 @@ Google AI Studio 免费层级对不同模型有不同的速率限制。查看可
 3. 参考 [模型文档](https://api-docs.deepseek.com/zh-cn/) 选择模型
 4. 在插件中配置：
    - **Base URL**：`https://api.deepseek.com/v1`
-   - **模型名称**：例如 `deepseek-chat`
+   - **模型名称**：例如 `deepseek-flash`
+
+DeepSeek 一键配置使用 `deepseek-flash` 的非思考模式，可直接用于快速摘要。
 
 ---
 
@@ -185,7 +189,7 @@ OpenRouter 提供统一的 LLM API 接口，聚合了数百种 AI 模型，让�
 3. 填写以下信息：
    - **API 地址**：`https://openrouter.ai/api/v1/chat/completions`
    - **API 密钥**：从 OpenRouter Dashboard 获取
-   - **模型名称**：例如 `google/gemini-3-pro-preview`、`openai/gpt-5.2`
+   - **模型名称**：例如 `google/gemma-3-27b-it`
 4. 点击 **"测试连接"**
 
 > 💡 **提示**：在 [模型列表](https://openrouter.ai/models) 页面可查看所有可用模型及其价格。
@@ -211,10 +215,9 @@ OpenRouter 提供统一的 LLM API 接口，聚合了数百种 AI 模型，让�
 
 ### 推荐模型
 
-| 模型名称                 | 特点                  |
-| ------------------------ | --------------------- |
-| `doubao-seed-1-8-251228` | 🌟 推荐，多模态能力强 |
-| `doubao-seed-1-6-250615` | 性价比高              |
+| 模型名称                      | 特点                  |
+| ----------------------------- | --------------------- |
+| `doubao-seed-2-0-lite-260428` | 🌟 推荐，多模态能力强 |
 
 ### 免费额度
 
@@ -227,7 +230,7 @@ OpenRouter 提供统一的 LLM API 接口，聚合了数百种 AI 模型，让�
 3. 填写以下信息：
    - **API 地址**：`https://ark.cn-beijing.volces.com/api/v3/responses`
    - **API 密钥**：从火山方舟控制台获取
-   - **模型名称**：例如 `doubao-seed-1-8-251228`
+   - **模型名称**：例如 `doubao-seed-2-0-lite-260428`
 4. 点击 **"测试连接"**
 
 > ⚠️ **注意**：火山方舟现在使用 Responses API（`/api/v3/responses`）而非旧的 Chat Completions API。如果您之前配置了旧地址，请点击 **"重置默认"** 按钮更新配置。

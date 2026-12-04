@@ -146,6 +146,25 @@ describe("LLMEndpointManager", function () {
     expect(LLMEndpointManager.isEndpointUsable(endpoints[0])).to.equal(true);
   });
 
+  it("defaults only the official Chat Completions URL when a stored model is empty", function () {
+    const official = LLMEndpointManager.createEndpoint("openai-compat");
+    expect(official.model).to.equal("gpt-6-luna");
+    const gateway = {
+      ...official,
+      id: "gateway",
+      apiUrl: "https://example.invalid/v1",
+      model: "",
+    };
+    LLMEndpointManager.saveEndpoints([
+      official,
+      gateway,
+      { ...gateway, id: "existing", model: "gpt-3.5-turbo" },
+    ]);
+    expect(
+      LLMEndpointManager.getEndpoints().map((endpoint) => endpoint.model),
+    ).to.deep.equal(["gpt-6-luna", "", "gpt-3.5-turbo"]);
+  });
+
   it("does not overwrite manually created endpoints during legacy sync", function () {
     LLMEndpointManager.saveEndpoints([makeEndpoint("manual")]);
     Zotero.Prefs.set(prefName("provider"), "google", true);

@@ -2,6 +2,7 @@
  * 数据管理页面
  */
 
+import modelDefaults from "../../../utils/modelDefaults.json";
 import { getPref, setPref, clearPref } from "../../../utils/prefs";
 import {
   createFormGroup,
@@ -348,7 +349,7 @@ export class DataSettingsPage {
     setPref("provider", "openai-compat");
     setPref("openaiApiUrl", "https://api.openai.com/v1/responses");
     setPref("openaiApiKey", "");
-    setPref("openaiApiModel", "gpt-5");
+    setPref("openaiApiModel", modelDefaults.openaiApiModel);
     setPref("temperature", "0.7");
     setPref("maxTokens", "81920");
     setPref("topP", "1.0");

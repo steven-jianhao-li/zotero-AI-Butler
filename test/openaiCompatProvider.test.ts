@@ -75,6 +75,46 @@ describe("OpenAI-compatible token limits (#438)", function () {
     originals.clear();
   });
 
+  it("uses Luna's token field on the official default and requires a model on a custom host", async function () {
+    await provider.testConnection({
+      ...options,
+      apiUrl: "https://api.openai.com/v1",
+    });
+    expect(requests[0]).to.include({
+      model: "gpt-6-luna",
+      max_completion_tokens: 2048,
+    });
+    let failed = false;
+    try {
+      await provider.testConnection(options);
+    } catch {
+      failed = true;
+    }
+    expect(failed).to.equal(true);
+    expect(requests).to.have.length(1);
+  });
+
+  it("uses non-thinking mode only for the DeepSeek preset on its official API", async function () {
+    tokenField = "max_tokens";
+    const preset: LLMOptions = {
+      ...options,
+      model: "deepseek-flash",
+      apiUrl: "https://api.deepseek.com/chat/completions",
+      reasoningEffort: "none",
+    };
+    await provider.chat("", false, conversation, preset);
+    expect(requests[0].thinking).to.deep.equal({ type: "disabled" });
+    expect(requests[0]).not.to.have.property("reasoning_effort");
+    const agent = buildAgentHttpRequest("openai-compat", [], [], preset);
+    expect(agent.body.thinking).to.deep.equal(requests[0].thinking);
+    await provider.chat("", false, conversation, {
+      ...preset,
+      apiUrl: options.apiUrl,
+    });
+    expect(requests[1]).to.have.property("reasoning_effort", "none");
+    expect(requests[1]).not.to.have.property("thinking");
+  });
+
   for (const model of ["gpt-6.1-sol", "gpt-6.1-terra"]) {
     for (const mode of ["text", "pdf-base64"]) {
       it(`${model}: connection test in ${mode} mode accepts the configured token limit`, async function () {

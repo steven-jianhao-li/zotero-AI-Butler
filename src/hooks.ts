@@ -22,6 +22,7 @@
  * @author AI-Butler Team
  */
 
+import modelDefaults from "./utils/modelDefaults.json";
 import { getString, initLocale, getLocaleID } from "./utils/locale";
 import { ContentExtractor } from "./modules/contentExtractor";
 import { getSelectedCollection } from "./utils/collectionSelection";
@@ -256,11 +257,11 @@ function initializeDefaultPrefsOnStartup() {
   const defaults: Record<string, any> = {
     openaiApiKey: "", // API 密钥默认为空,需用户配置
     openaiApiUrl: "https://api.openai.com/v1/responses", // 默认使用 OpenAI API 端点
-    openaiApiModel: "gpt-5", // 默认模型
+    openaiApiModel: modelDefaults.openaiApiModel, // 默认模型
     // OpenAI 兼容（旧 Chat Completions）默认
     openaiCompatApiUrl: "https://api.openai.com/v1/chat/completions",
     openaiCompatApiKey: "",
-    openaiCompatModel: "gpt-3.5-turbo",
+    openaiCompatModel: LLMEndpointManager.legacyCompatibleModel(),
     // OpenRouter 默认
     openRouterApiUrl: "https://openrouter.ai/api/v1/chat/completions",
     openRouterApiKey: "",

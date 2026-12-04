@@ -1,6 +1,9 @@
+import { shouldOmitAnthropicTemperature } from "./shared/generationParams";
+import modelDefaults from "../../utils/modelDefaults.json";
 import { SYSTEM_ROLE_PROMPT, buildUserMessage } from "../../utils/prompts";
 import { ILlmProvider } from "./ILlmProvider";
 import {
+  connectionTestTokenLimit,
   formatConnectionTestSuccess,
   getConnectionTestInput,
 } from "./shared/connectionTest";
@@ -19,7 +22,7 @@ import {
 import { getAnthropicMaxTokens } from "./shared/outputTokens";
 import { throwIfAborted } from "./shared/requestAbort";
 import { mergeRequestHeaders } from "./shared/requestHeaders";
-import { requestLLMText } from "./shared/textTransport";
+import { requestLLMText, TextResponseParser } from "./shared/textTransport";
 import type { LLMProviderResult } from "./types";
 import {
   ConversationMessage,
@@ -29,16 +32,7 @@ import {
   ProgressCb,
 } from "./types";
 
-export function shouldOmitAnthropicTemperature(model: string): boolean {
-  const normalized = model.trim().toLowerCase();
-  if (!/claude[-_/]opus[-_/]4/.test(normalized)) return false;
-  if (/(^|[-_/])latest($|[-_/])/.test(normalized)) return true;
-
-  const opus4Minor = normalized.match(/claude[-_/]opus[-_/]4[-_/.](\d+)/);
-  if (!opus4Minor) return false;
-
-  return Number(opus4Minor[1]) >= 7;
-}
+export { shouldOmitAnthropicTemperature } from "./shared/generationParams";
 
 export {
   DEFAULT_ANTHROPIC_MAX_TOKENS,
@@ -77,7 +71,7 @@ export class AnthropicProvider implements ILlmProvider {
       "",
     );
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "claude-3-5-sonnet-20241022").trim();
+    const model = options.model?.trim() || modelDefaults.anthropicModel;
     const maxTokens = await getAnthropicMaxTokens(options);
 
     if (!baseUrl) throw new Error(providerMissingApiUrl("Anthropic"));
@@ -155,7 +149,7 @@ export class AnthropicProvider implements ILlmProvider {
       "",
     );
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "claude-3-5-sonnet-20241022").trim();
+    const model = options.model?.trim() || modelDefaults.anthropicModel;
     const maxTokens = await getAnthropicMaxTokens(options);
 
     if (!baseUrl) throw new Error(providerMissingApiUrl("Anthropic"));
@@ -285,7 +279,7 @@ export class AnthropicProvider implements ILlmProvider {
       "",
     );
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "claude-3-5-sonnet-20241022").trim();
+    const model = options.model?.trim() || modelDefaults.anthropicModel;
     if (!baseUrl) throw new Error(providerMissingApiUrl("Anthropic"));
     if (!apiKey) throw new Error(providerMissingApiKey("Anthropic"));
 
@@ -306,7 +300,7 @@ export class AnthropicProvider implements ILlmProvider {
       : testInput.text;
     const payload = {
       model,
-      max_tokens: 16,
+      max_tokens: options.maxTokens ?? connectionTestTokenLimit(model),
       system: SYSTEM_ROLE_PROMPT,
       messages: [
         {
@@ -403,7 +397,9 @@ export class AnthropicProvider implements ILlmProvider {
     if (status === 200) {
       const json =
         typeof rawResponse === "string" ? JSON.parse(rawResponse) : rawResponse;
-      const text = json?.content?.[0]?.text || "";
+      const { text } = new TextResponseParser("anthropic").finish(
+        JSON.stringify(json),
+      );
       return formatConnectionTestSuccess({
         mode: testInput.mode,
         model,
@@ -444,7 +440,7 @@ export class AnthropicProvider implements ILlmProvider {
       "",
     );
     const apiKey = (options.apiKey || "").trim();
-    const model = (options.model || "claude-3-5-sonnet-20241022").trim();
+    const model = options.model?.trim() || modelDefaults.anthropicModel;
     const maxTokens = await getAnthropicMaxTokens(options);
 
     if (!baseUrl) throw new Error(providerMissingApiUrl("Anthropic"));

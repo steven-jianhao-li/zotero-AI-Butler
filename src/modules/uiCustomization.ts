@@ -268,6 +268,7 @@ export function getContextMenuItemVisibility(): ContextMenuVisibility {
 }
 
 export function isContextMenuItemEnabled(id: ContextMenuItemId): boolean {
+  if (id === "refreshTable" && !isTableFeatureEnabled()) return false;
   return getContextMenuItemVisibility()[id];
 }
 

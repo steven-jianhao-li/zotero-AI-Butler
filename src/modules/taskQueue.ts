@@ -1438,65 +1438,75 @@ export class TaskQueueManager {
     priority: boolean = true,
     options?: TaskItem["options"],
   ): Promise<string> {
+    const { taskId } = await this.enqueueTableFillTask(item, priority, options);
+    return taskId;
+  }
+
+  /** 单篇刷新优先执行，多篇按队列批次执行。只返回本次接受刷新的任务。 */
+  public async refreshTableTasks(items: Zotero.Item[]): Promise<string[]> {
+    const priority = items.length === 1;
+    return this.enqueueTaskBatch(items, priority, async (item, batch) => {
+      const { taskId, enqueued } = await this.enqueueTableFillTask(
+        item,
+        priority,
+        { forceOverwrite: true },
+        batch,
+      );
+      return enqueued ? taskId : undefined;
+    });
+  }
+
+  private async enqueueTableFillTask(
+    item: Zotero.Item,
+    priority: boolean,
+    options?: TaskOptions,
+    batch?: TaskEnqueueBatch,
+  ): Promise<{ taskId: string; enqueued: boolean }> {
     if (!isTableFeatureEnabled()) {
       throw new Error(getString("task-error-table-feature-disabled"));
     }
 
     const taskId = `table-task-${item.id}`;
-
-    if (this.tasks.has(taskId)) {
-      const existingTask = this.tasks.get(taskId)!;
+    const existingTask = this.tasks.get(taskId);
+    if (existingTask) {
+      const queuedRefresh =
+        (existingTask.status === TaskStatus.PENDING ||
+          existingTask.status === TaskStatus.PRIORITY) &&
+        existingTask.options?.forceOverwrite;
+      if (queuedRefresh && options?.forceOverwrite) {
+        return { taskId, enqueued: false };
+      }
       const shouldRun = await this.requeueExistingFixedTask(
         existingTask,
         item,
         "tableFill",
         priority,
-        options,
+        queuedRefresh ? { ...options, forceOverwrite: true } : options,
         getString("task-stage-waiting-start"),
+        batch,
       );
-      if (shouldRun) {
-        if (!this.isRunning) {
-          this.start();
-        }
-        if (priority) {
-          this.executeTableFillTask(taskId).catch((e) => {
-            logTaskQueue(`填表任务执行失败: ${e}`);
-          });
-        }
-      }
-      return taskId;
+      if (!shouldRun) return { taskId, enqueued: false };
+    } else {
+      const task: TaskItem = {
+        id: taskId,
+        itemId: item.id,
+        title: item.getField("title") as string,
+        status: priority ? TaskStatus.PRIORITY : TaskStatus.PENDING,
+        progress: 0,
+        createdAt: new Date(),
+        retryCount: 0,
+        maxRetries: 2,
+        taskType: "tableFill",
+        workflowStage: getString("task-stage-waiting-start"),
+        options,
+      };
+      this.tasks.set(taskId, task);
+      await this.saveEnqueueChanges(batch);
+      logTaskQueue(`添加填表任务: ${task.title} (${taskId})`);
     }
 
-    const task: TaskItem = {
-      id: taskId,
-      itemId: item.id,
-      title: item.getField("title") as string,
-      status: priority ? TaskStatus.PRIORITY : TaskStatus.PENDING,
-      progress: 0,
-      createdAt: new Date(),
-      retryCount: 0,
-      maxRetries: 2,
-      taskType: "tableFill",
-      workflowStage: getString("task-stage-waiting-start"),
-      options,
-    };
-
-    this.tasks.set(taskId, task);
-    await this.saveToStorage();
-
-    logTaskQueue(`添加填表任务: ${task.title} (${taskId})`);
-
-    if (!this.isRunning) {
-      this.start();
-    }
-
-    if (priority) {
-      this.executeTableFillTask(taskId).catch((e) => {
-        logTaskQueue(`填表任务执行失败: ${e}`);
-      });
-    }
-
-    return taskId;
+    this.startEnqueuedTask(taskId, priority, batch);
+    return { taskId, enqueued: true };
   }
 
   /**

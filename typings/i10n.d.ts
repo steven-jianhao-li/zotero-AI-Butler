@@ -2267,6 +2267,7 @@ export type FluentMessageId =
   | 'table-fill-error-no-items'
   | 'table-fill-failed'
   | 'table-fill-queue-added'
+  | 'table-fill-queue-skipped'
   | 'tabpanel-lib-tab-label'
   | 'tabpanel-reader-tab-label'
   | 'task-api-failure-keyword-connection-failed'

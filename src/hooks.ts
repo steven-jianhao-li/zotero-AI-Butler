@@ -2729,8 +2729,10 @@ async function handleRefreshTable() {
     return;
   }
 
-  const items = Zotero.getActiveZoteroPane()?.getSelectedItems() ?? [];
-  if (!items || items.length === 0) {
+  const items = (Zotero.getActiveZoteroPane()?.getSelectedItems() ?? []).filter(
+    (item) => item.isRegularItem(),
+  );
+  if (items.length === 0) {
     new ztoolkit.ProgressWindow("AI Butler", {
       closeOnClick: true,
       closeTime: 3000,
@@ -2744,15 +2746,9 @@ async function handleRefreshTable() {
   }
 
   try {
-    const { TaskQueueManager } = await import("./modules/taskQueue");
-    const manager = TaskQueueManager.getInstance();
-
-    let count = 0;
-    for (const item of items) {
-      if (!item.isRegularItem()) continue;
-      await manager.addTableFillTask(item, true, { forceOverwrite: true });
-      count++;
-    }
+    const taskIds =
+      await TaskQueueManager.getInstance().refreshTableTasks(items);
+    const skipped = items.length - taskIds.length;
 
     // 打开主窗口并切换到任务队列标签页
     const mainWin = MainWindow.getInstance();
@@ -2763,17 +2759,27 @@ async function handleRefreshTable() {
       ztoolkit.log("[AI-Butler] 刷新任务队列视图失败:", e);
     }
 
-    new ztoolkit.ProgressWindow("AI Butler", {
+    const progressWin = new ztoolkit.ProgressWindow("AI Butler", {
       closeOnClick: true,
       closeTime: 4000,
-    })
-      .createLine({
+    });
+    if (taskIds.length > 0) {
+      progressWin.createLine({
         text: getString("table-fill-queue-added", {
-          args: { count },
+          args: { count: taskIds.length },
         }),
         type: "success",
-      })
-      .show();
+      });
+    }
+    if (skipped > 0) {
+      progressWin.createLine({
+        text: getString("table-fill-queue-skipped", {
+          args: { count: skipped },
+        }),
+        type: "default",
+      });
+    }
+    progressWin.show();
   } catch (error: any) {
     ztoolkit.log("[AI-Butler] 填表失败:", error);
     new ztoolkit.ProgressWindow("AI Butler", {

@@ -136,6 +136,9 @@ async function onStartup() {
 
   AutoNoteExportManager.getInstance().start();
 
+  // 恢复上次未执行完的任务队列，避免重启后任务停在待处理状态
+  TaskQueueManager.getInstance().resumePendingTasks();
+
   // 标记插件初始化完成
   // 某些功能依赖此标志来判断插件是否已准备好
   addon.data.initialized = true;

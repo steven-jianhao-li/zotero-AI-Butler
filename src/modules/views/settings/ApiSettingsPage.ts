@@ -21,6 +21,7 @@ import type { LLMModelInfo, LLMOptions } from "../../llmproviders/types";
 import { ApiKeyManager, type ProviderId } from "../../apiKeyManager";
 import { LLMEndpointManager } from "../../llmEndpointManager";
 import { pickFolder } from "../../folderPicker";
+import { TaskQueueManager } from "../../taskQueue";
 import {
   getMineruCustomApiFormat,
   isCustomMineruServer,
@@ -2767,6 +2768,7 @@ export class ApiSettingsPage {
       setPref("requestTimeout", inputValue("requestTimeout", "300000"));
       setPref("batchSize", inputValue("batchSize", "1"));
       setPref("batchInterval", inputValue("batchInterval", "60"));
+      TaskQueueManager.getInstance().reloadSettings();
       setPref("scanInterval", inputValue("scanInterval", "300"));
       setPref("pdfProcessMode", selectValue("pdfProcessMode", "base64"));
       setPref(
@@ -3192,6 +3194,7 @@ export class ApiSettingsPage {
       // 调度配置
       setPref("batchSize", values.batchSize);
       setPref("batchInterval", values.batchInterval);
+      TaskQueueManager.getInstance().reloadSettings();
       setPref("scanInterval", values.scanInterval);
       // PDF 处理模式
       setPref("pdfProcessMode", values.pdfProcessMode);
@@ -3701,6 +3704,7 @@ export class ApiSettingsPage {
     setPref("autoContinuationRounds" as any, "2" as any);
     setPref("batchSize", "1");
     setPref("batchInterval", "60");
+    TaskQueueManager.getInstance().reloadSettings();
     setPref("scanInterval", "300");
     setPref("pdfProcessMode", "base64");
     setPref("mineruServiceMode", "official");

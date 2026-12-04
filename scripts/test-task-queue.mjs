@@ -12,6 +12,7 @@ await build({
       "taskQueue.artifact-requeue",
       "taskQueue.batch-enqueue",
       "taskQueue.source-filter",
+      "taskQueue.settings-resume",
     ]
       .map((name) => `import './test/${name}.test.ts';`)
       .join("\n"),

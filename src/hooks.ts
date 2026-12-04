@@ -64,6 +64,7 @@ import { LLMEndpointManager } from "./modules/llmEndpointManager";
 import { promptLegacyAiNoteRenameIfNeeded } from "./modules/legacyAiNoteMigration";
 import {
   getDefaultSummaryPrompt,
+  migrateDefaultTableTemplate,
   PROMPT_VERSION,
   shouldUpdatePrompt,
 } from "./utils/prompts";
@@ -106,6 +107,7 @@ async function onStartup() {
   // 初始化插件默认配置
   // 确保即使用户首次使用,也能有合理的默认设置
   initializeDefaultPrefsOnStartup();
+  migrateDefaultTableTemplate();
 
   // 注册插件偏好设置面板
   // 用户可以通过 Zotero 设置界面访问和修改插件配置

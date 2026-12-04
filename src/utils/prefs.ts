@@ -76,6 +76,16 @@ export function getPref<K extends keyof PluginPrefsMap>(key: K) {
   return Zotero.Prefs.get(`${PREFS_PREFIX}.${key}`, true) as PluginPrefsMap[K];
 }
 
+/** Read an explicit value without inheriting the packaged default branch. */
+export function getUserPref<K extends keyof PluginPrefsMap>(key: K) {
+  if (
+    typeof Services !== "undefined" &&
+    !Services.prefs.prefHasUserValue(`${PREFS_PREFIX}.${key}`)
+  )
+    return undefined;
+  return getPref(key);
+}
+
 /**
  * 设置偏好设置值
  *

@@ -10,7 +10,13 @@ import type {
 } from "../agentTypes";
 import type { LLMOptions, LLMUsage, ProgressCb } from "../types";
 import { parseOpenAIResponsesAgentTurn } from "./openaiResponses";
-import { buildChatCompletionTokenLimit } from "./outputTokens";
+import {
+  compatibleChatParams,
+  geminiGenerationConfig,
+  openAISamplingParams,
+  shouldOmitAnthropicTemperature,
+} from "./generationParams";
+import { isGPT6Model, resolveOpenAIReasoningEffort } from "./reasoning";
 import {
   bindAbortSignal,
   isAbortError,
@@ -325,6 +331,9 @@ export function buildAgentHttpRequest(
     ...(options.topP !== undefined ? { top_p: options.topP } : {}),
   };
   if (protocol === "responses") {
+    const effort = isGPT6Model(model)
+      ? resolveOpenAIReasoningEffort(model, options.reasoningEffort)
+      : options.reasoningEffort;
     const input: JsonObject[] = [];
     for (const message of messages) {
       if (message.role === "tool") {
@@ -358,7 +367,7 @@ export function buildAgentHttpRequest(
       headers: mergeRequestHeaders(headers, options.customHeaders),
       body: {
         ...options.vendorOptions,
-        ...common,
+        ...openAISamplingParams(model, options),
         model,
         input,
         stream: options.stream === true,
@@ -372,9 +381,7 @@ export function buildAgentHttpRequest(
         ...(options.maxTokens !== undefined
           ? { max_output_tokens: options.maxTokens }
           : {}),
-        ...(options.reasoningEffort
-          ? { reasoning: { effort: options.reasoningEffort } }
-          : {}),
+        ...(effort ? { reasoning: { effort } } : {}),
       },
     };
   }
@@ -382,13 +389,9 @@ export function buildAgentHttpRequest(
     delete headers.Authorization;
     headers["x-api-key"] = options.apiKey || "";
     headers["anthropic-version"] = "2023-06-01";
-    // Opus 4.7+ no longer accepts temperature; match the ordinary provider.
-    const minor = model
-      .toLowerCase()
-      .match(/claude[-_/]opus[-_/]4[-_/.](\d+|latest)/);
     const temperature =
       options.temperature !== undefined &&
-      !(minor && (minor[1] === "latest" || Number(minor[1]) >= 7))
+      !shouldOmitAnthropicTemperature(model)
         ? { temperature: options.temperature }
         : {};
     return {
@@ -431,13 +434,7 @@ export function buildAgentHttpRequest(
       body: {
         generationConfig: {
           ...options.vendorOptions,
-          ...(options.temperature !== undefined
-            ? { temperature: options.temperature }
-            : {}),
-          ...(options.topP !== undefined ? { topP: options.topP } : {}),
-          ...(options.maxTokens !== undefined
-            ? { maxOutputTokens: options.maxTokens }
-            : {}),
+          ...geminiGenerationConfig(model, options),
         },
         systemInstruction: {
           parts: messages
@@ -461,17 +458,19 @@ export function buildAgentHttpRequest(
     headers: mergeRequestHeaders(headers, options.customHeaders),
     body: {
       ...options.vendorOptions,
-      ...common,
+      ...(providerId === "openai-compat"
+        ? compatibleChatParams(model, options, tools.length > 0)
+        : {
+            ...common,
+            ...(options.maxTokens !== undefined
+              ? { max_tokens: options.maxTokens }
+              : {}),
+            ...(options.reasoningEffort
+              ? { reasoning_effort: options.reasoningEffort }
+              : {}),
+          }),
       model,
       stream: options.stream === true,
-      ...(providerId === "openai-compat"
-        ? buildChatCompletionTokenLimit(model, options.maxTokens)
-        : options.maxTokens !== undefined
-          ? { max_tokens: options.maxTokens }
-          : {}),
-      ...(options.reasoningEffort
-        ? { reasoning_effort: options.reasoningEffort }
-        : {}),
       messages: messages.map((message) => ({
         role: message.role,
         content: message.content || (message.toolCalls?.length ? null : ""),

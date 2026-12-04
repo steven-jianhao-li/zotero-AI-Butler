@@ -72,7 +72,7 @@
 1. **Zotero 版本**：例如 `7.0.30`
 2. **AI 管家版本**：例如 `1.3.0`
 3. **操作系统**：Windows / macOS / Linux
-4. **使用的 AI 平台和模型**：例如 `Gemini gemini-2.0-flash`
+4. **使用的 AI 平台和模型**：例如 `Gemini gemini-3.8-flash`
 
 ### 问题描述
 

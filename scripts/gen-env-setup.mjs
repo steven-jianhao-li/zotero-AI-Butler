@@ -60,6 +60,9 @@ const topP = env.TOP_P || "1.0";
 const maxTokens = env.MAX_TOKENS || "81920";
 const requestTimeoutMs = env.REQUEST_TIMEOUT_MS || "15000";
 
+const modelDefaults = requireJSON(
+  path.join(root, "src/utils/modelDefaults.json"),
+);
 const kv = [
   ["provider", provider],
   ["stream", stream],
@@ -69,13 +72,18 @@ const kv = [
   ["requestTimeout", requestTimeoutMs],
   ["openaiApiUrl", env.OPENAI_API_URL || ""],
   ["openaiApiKey", env.OPENAI_API_KEY || ""],
-  ["openaiApiModel", env.OPENAI_MODEL || "gpt-3.5-turbo"],
+  ["openaiApiModel", env.OPENAI_MODEL || modelDefaults.openaiApiModel],
+  ...Object.entries({
+    openaiCompatApiUrl: env.OPENAI_COMPAT_API_URL,
+    openaiCompatApiKey: env.OPENAI_COMPAT_API_KEY,
+    openaiCompatModel: env.OPENAI_COMPAT_MODEL,
+  }).filter(([, value]) => value),
   ["geminiApiUrl", env.GEMINI_API_URL || ""],
   ["geminiApiKey", env.GEMINI_API_KEY || ""],
-  ["geminiModel", env.GEMINI_MODEL || "gemini-2.5-pro"],
+  ["geminiModel", env.GEMINI_MODEL || modelDefaults.geminiModel],
   ["anthropicApiUrl", env.ANTHROPIC_API_URL || ""],
   ["anthropicApiKey", env.ANTHROPIC_API_KEY || ""],
-  ["anthropicModel", env.ANTHROPIC_MODEL || "claude-3-5-sonnet-20241022"],
+  ["anthropicModel", env.ANTHROPIC_MODEL || modelDefaults.anthropicModel],
 ];
 
 const pkgJsonPath = path.join(root, "package.json");

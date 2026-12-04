@@ -7,6 +7,7 @@
  * - 执行密钥轮换与重试
  * - 返回统一 LLMResponse
  */
+import modelDefaults from "../utils/modelDefaults.json";
 import { getString } from "../utils/locale";
 import { getPref } from "../utils/prefs";
 import { getConfiguredSummaryPrompt } from "../utils/prompts";
@@ -27,7 +28,10 @@ import type { TaskProgressMeta } from "./taskQueue";
 import { ProviderRegistry } from "./llmproviders/ProviderRegistry";
 import "./llmproviders";
 import type { ILlmProvider, PdfFileInfo } from "./llmproviders/ILlmProvider";
-import type { ConnectionTestMode } from "./llmproviders/shared/connectionTest";
+import {
+  connectionTestTokenLimit,
+  type ConnectionTestMode,
+} from "./llmproviders/shared/connectionTest";
 import {
   normalizeReasoningEffortSetting,
   resolveReasoningEffort,
@@ -468,7 +472,9 @@ export class LLMService {
         getPref("geminiApiUrl") || "https://generativelanguage.googleapis.com"
       ).replace(/\/$/, "");
       common.apiKey = ApiKeyManager.getCurrentKey(keyManagerId);
-      common.model = (getPref("geminiModel") || "gemini-2.5-pro").trim();
+      common.model = (
+        getPref("geminiModel") || modelDefaults.geminiModel
+      ).trim();
     } else if (id.includes("anthropic") || id.includes("claude")) {
       const keyManagerId = this.mapToKeyManagerId(id);
       common.apiUrl = (
@@ -476,7 +482,7 @@ export class LLMService {
       ).replace(/\/$/, "");
       common.apiKey = ApiKeyManager.getCurrentKey(keyManagerId);
       common.model = (
-        getPref("anthropicModel") || "claude-3-5-sonnet-20241022"
+        getPref("anthropicModel") || modelDefaults.anthropicModel
       ).trim();
     } else if (id === "openai-compat") {
       const keyManagerId = this.mapToKeyManagerId(id);
@@ -485,11 +491,7 @@ export class LLMService {
         "https://api.openai.com/v1/chat/completions"
       ).trim();
       common.apiKey = ApiKeyManager.getCurrentKey(keyManagerId);
-      common.model = (
-        getPref("openaiCompatModel") ||
-        getPref("openaiApiModel") ||
-        "gpt-3.5-turbo"
-      ).trim();
+      common.model = LLMEndpointManager.legacyCompatibleModel();
     } else if (id === "openrouter") {
       const keyManagerId = this.mapToKeyManagerId(id);
       common.apiUrl = (
@@ -508,7 +510,7 @@ export class LLMService {
       ).trim();
       common.apiKey = ApiKeyManager.getCurrentKey(keyManagerId);
       common.model = (
-        getPref("volcanoArkModel") || "doubao-seed-1-8-251228"
+        getPref("volcanoArkModel") || modelDefaults.volcanoArkModel
       ).trim();
     } else if (id === "ollama") {
       const keyManagerId = this.mapToKeyManagerId(id);
@@ -521,7 +523,9 @@ export class LLMService {
       const keyManagerId = this.mapToKeyManagerId(id);
       common.apiUrl = (getPref("openaiApiUrl") || "").trim();
       common.apiKey = ApiKeyManager.getCurrentKey(keyManagerId);
-      common.model = (getPref("openaiApiModel") || "gpt-3.5-turbo").trim();
+      common.model = (
+        getPref("openaiApiModel") || modelDefaults.openaiApiModel
+      ).trim();
     }
 
     return { ...common, ...(extra || {}) };
@@ -1881,18 +1885,20 @@ export class LLMService {
     provider: ILlmProvider,
     endpoint?: LLMEndpoint,
   ): LLMOptions {
-    return this.buildOptions(
+    const options = this.buildOptions(
       endpoint || providerId,
       undefined,
       { stream: false },
       {
-        maxTokens: 16,
-        reasoningEffort: undefined,
         vendorOptions: {
           connectionTestMode: this.getConnectionTestMode(provider, endpoint),
         },
       },
     );
+    options.maxTokens = connectionTestTokenLimit(options.model);
+    if (options.model !== modelDefaults.deepseekModel)
+      options.reasoningEffort = undefined;
+    return options;
   }
 
   private static getConnectionTestMode(

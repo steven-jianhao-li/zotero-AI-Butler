@@ -9,22 +9,22 @@
 pref("__prefsPrefix__.provider", "openai-compat");
 pref("__prefsPrefix__.openaiApiKey", "");
 pref("__prefsPrefix__.openaiApiUrl", "https://api.openai.com/v1/responses");
-pref("__prefsPrefix__.openaiApiModel", "gpt-3.5-turbo");
+pref("__prefsPrefix__.openaiApiModel", "__openaiApiModel__");
 pref("__prefsPrefix__.openaiCompatApiKey", "");
 pref(
   "__prefsPrefix__.openaiCompatApiUrl",
   "https://api.openai.com/v1/chat/completions",
 );
-pref("__prefsPrefix__.openaiCompatModel", "gpt-3.5-turbo");
+pref("__prefsPrefix__.openaiCompatModel", "__openaiCompatModel__");
 pref(
   "__prefsPrefix__.geminiApiUrl",
   "https://generativelanguage.googleapis.com",
 );
 pref("__prefsPrefix__.geminiApiKey", "");
-pref("__prefsPrefix__.geminiModel", "gemini-2.5-pro");
+pref("__prefsPrefix__.geminiModel", "__geminiModel__");
 pref("__prefsPrefix__.anthropicApiUrl", "https://api.anthropic.com");
 pref("__prefsPrefix__.anthropicApiKey", "");
-pref("__prefsPrefix__.anthropicModel", "claude-3-5-sonnet-20241022");
+pref("__prefsPrefix__.anthropicModel", "__anthropicModel__");
 pref(
   "__prefsPrefix__.openRouterApiUrl",
   "https://openrouter.ai/api/v1/chat/completions",
@@ -36,7 +36,7 @@ pref(
   "https://ark.cn-beijing.volces.com/api/v3/responses",
 );
 pref("__prefsPrefix__.volcanoArkApiKey", "");
-pref("__prefsPrefix__.volcanoArkModel", "doubao-seed-1-8-251228");
+pref("__prefsPrefix__.volcanoArkModel", "__volcanoArkModel__");
 pref("__prefsPrefix__.ollamaApiUrl", "http://localhost:11434");
 pref("__prefsPrefix__.ollamaApiKey", "");
 pref("__prefsPrefix__.ollamaModel", "llama3.2");
@@ -104,6 +104,9 @@ pref("__prefsPrefix__.pdfAttachmentMode", "default"); // "default" 或 "all"
 pref("__prefsPrefix__.autoDownloadMissingPdf", true); // 缺失本地 PDF 时自动从 Zotero 云端下载
 
 // ==================== 一图总结配置 ====================
+pref("__prefsPrefix__.imageSummaryRequestMode", "gemini");
+pref("__prefsPrefix__.imageSummaryApiUrl", ""); // 留空时按请求模式选择官方端点
+pref("__prefsPrefix__.imageSummaryModel", ""); // 留空时按端点选择生图模型
 pref("__prefsPrefix__.imageSummaryCustomHeaders", ""); // 额外请求 Headers，JSON/Python dict 对象字符串
 pref("__prefsPrefix__.imageSummaryRequestTimeoutSeconds", "600"); // 生图请求超时，默认10分钟
 pref("__prefsPrefix__.imageSummaryAspectRatioEnabled", false); // 是否发送宽高比/size 参数

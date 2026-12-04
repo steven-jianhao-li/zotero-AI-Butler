@@ -2,6 +2,7 @@ import { getString } from "../../../utils/locale";
 import type { FluentMessageId } from "../../../../typings/i10n";
 import { getPref, setPref } from "../../../utils/prefs";
 import LLMService from "../../llmService";
+import { defaultCompatibleModel } from "../../llmproviders/shared/generationParams";
 import { normalizeReasoningEffortSetting } from "../../llmproviders/shared/reasoning";
 import { parseCustomRequestHeaders } from "../../llmproviders/shared/requestHeaders";
 import {
@@ -892,6 +893,25 @@ export class EndpointSettingsPanel {
       this.updateEndpointPreview(endpoint);
       this.persist();
     });
+    if (endpoint.providerType === "openai-compat") {
+      let previousDefault = defaultCompatibleModel(endpoint.apiUrl);
+      apiUrlInput.addEventListener("change", () => {
+        const nextDefault = defaultCompatibleModel(apiUrlInput.value);
+        const field = document.getElementById(
+          `setting-endpoint-${endpoint.id}-model`,
+        ) as HTMLInputElement | null;
+        if (field) field.placeholder = nextDefault;
+        if (
+          previousDefault !== nextDefault &&
+          endpoint.model === previousDefault
+        ) {
+          endpoint.model = nextDefault;
+          if (field) field.value = nextDefault;
+          this.persist();
+        }
+        previousDefault = nextDefault;
+      });
+    }
     group.appendChild(apiUrlInput);
 
     const description = document.createElementNS(
@@ -1037,7 +1057,9 @@ export class EndpointSettingsPanel {
       `endpoint-${endpoint.id}-model`,
       "text",
       endpoint.model,
-      LLMEndpointManager.providerDefaults(endpoint.providerType).model,
+      endpoint.providerType === "openai-compat"
+        ? defaultCompatibleModel(endpoint.apiUrl)
+        : LLMEndpointManager.providerDefaults(endpoint.providerType).model,
     );
     modelInput.addEventListener("input", () => {
       endpoint.model = modelInput.value;

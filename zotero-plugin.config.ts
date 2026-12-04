@@ -1,3 +1,4 @@
+import modelDefaults from "./src/utils/modelDefaults.json";
 import { defineConfig } from "zotero-plugin-scaffold";
 import pkg from "./package.json";
 import { buildCompatibility } from "./scripts/build-compatibility.mjs";
@@ -24,6 +25,7 @@ export default defineConfig({
     assets: ["addon/**/*.*"],
     define: {
       ...pkg.config,
+      ...modelDefaults,
       author: pkg.author,
       description: pkg.description,
       homepage: pkg.homepage,

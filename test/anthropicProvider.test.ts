@@ -27,6 +27,13 @@ describe("Anthropic provider", function () {
     );
   });
 
+  it("omits temperature for Sonnet 5.5 and its dated aliases", function () {
+    expect(shouldOmitAnthropicTemperature("claude-sonnet-5-5")).to.equal(true);
+    expect(
+      shouldOmitAnthropicTemperature("anthropic/claude-sonnet-5-5-20260928"),
+    ).to.equal(true);
+  });
+
   it("keeps explicit Anthropic max token overrides", function () {
     expect(resolveAnthropicMaxTokens({ maxTokens: 2048 })).to.equal(2048);
   });

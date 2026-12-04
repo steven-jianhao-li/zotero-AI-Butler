@@ -553,6 +553,52 @@ describe("Native Agent transport", function () {
     );
   });
 
+  it("uses each default model's supported sampling and reasoning options", function () {
+    const sampling = {
+      ...options,
+      temperature: 0.7,
+      topP: 0.9,
+      maxTokens: 2048,
+    };
+    const gemini = buildAgentHttpRequest("google", [], tools, {
+      ...sampling,
+      model: "gemini-3.8-flash",
+    });
+    expect(gemini.body.generationConfig).to.deep.equal({
+      maxOutputTokens: 2048,
+    });
+    const older = buildAgentHttpRequest("google", [], tools, {
+      ...sampling,
+      model: "gemini-2.5-flash-lite",
+    });
+    expect(older.body.generationConfig).to.include({
+      temperature: 0.7,
+      topP: 0.9,
+    });
+    const sonnet = buildAgentHttpRequest("anthropic", [], tools, {
+      ...sampling,
+      model: "claude-sonnet-5-5",
+    });
+    expect(sonnet.body).not.to.have.property("temperature");
+    const luna = buildAgentHttpRequest("openai-compat", [], tools, {
+      ...sampling,
+      model: "gpt-6-luna",
+      reasoningEffort: "medium",
+    });
+    expect(luna.body).to.include({
+      reasoning_effort: "none",
+      temperature: 0.7,
+    });
+    const sol = buildAgentHttpRequest("openai", [], tools, {
+      ...sampling,
+      model: "gpt-6.2-sol",
+      reasoningEffort: "low",
+    });
+    expect(sol.body.reasoning).to.deep.equal({ effort: "low" });
+    expect(sol.body).not.to.have.property("temperature");
+    expect(sol.body).not.to.have.property("top_p");
+  });
+
   it("rejects empty successful turns and missing declared tool calls", function () {
     expect(() => validateAgentTurn({ text: "", toolCalls: [] }, tools))
       .to.throw(AgentProtocolError)

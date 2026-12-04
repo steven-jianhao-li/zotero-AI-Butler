@@ -146,14 +146,14 @@ AI Butler supports multi-turn chat, allowing users to ask follow-up questions ba
 
 AI Butler supports multiple mainstream LLM platforms:
 
-| Platform              | Recommended Model        | Notes                                                                                         |
-| --------------------- | ------------------------ | --------------------------------------------------------------------------------------------- |
-| **Google Gemini**     | gemini-3-pro-preview     | 🌟 Recommended. Strong multimodal capability and accurate PDF understanding                   |
-| **OpenAI**            | gpt-5                    | Official new API                                                                              |
-| **Anthropic Claude**  | claude-opus-4-5-20251101 | Strong overall capability                                                                     |
-| **OpenAI Compatible** | Custom                   | Legacy OpenAI-style Chat Completions API, supporting third-party services such as SiliconFlow |
-| **Volcano Ark**       | doubao-seed-1-8-251228   | 🆕 2 million free tokens per day, supports Doubao models                                      |
-| **Ollama**            | llama3.2                 | Local or LAN model service; use text extraction or MinerU for PDF processing                  |
+| Platform              | Recommended Model           | Notes                                                                                         |
+| --------------------- | --------------------------- | --------------------------------------------------------------------------------------------- |
+| **Google Gemini**     | gemini-3.8-flash            | 🌟 Recommended. Strong multimodal capability and accurate PDF understanding                   |
+| **OpenAI**            | gpt-6.2-sol                 | Official new API                                                                              |
+| **Anthropic Claude**  | claude-sonnet-5-5           | Strong overall capability                                                                     |
+| **OpenAI Compatible** | Custom                      | Legacy OpenAI-style Chat Completions API, supporting third-party services such as SiliconFlow |
+| **Volcano Ark**       | doubao-seed-2-0-lite-260428 | 🆕 2 million free tokens per day, supports Doubao models                                      |
+| **Ollama**            | llama3.2                    | Local or LAN model service; use text extraction or MinerU for PDF processing                  |
 
 ![Multi-platform API settings](./assets/images/多平台API配置.png)
 
@@ -204,7 +204,7 @@ In Zotero's right-side item information pane, AI Butler automatically displays A
 
 - **Sidebar follow-up questions**:
   - **Full follow-up (save history)**: open the chat window for deeper questions; the conversation is saved to the note.
-  - **Quick question (do not save history)**: temporary questions without saving conversation history.
+  - **Quick follow-up** lets you ask in the sidebar, copy a reply, or save a question and its answer to a note.
 
 ![Sidebar follow-up](./assets/images/侧边栏追问.png)
 

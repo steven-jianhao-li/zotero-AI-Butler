@@ -7,6 +7,7 @@
  * @author AI Butler Team
  */
 
+import modelDefaults from "../../../utils/modelDefaults.json";
 import { getPref, setPref } from "../../../utils/prefs";
 import { getString } from "../../../utils/locale";
 import {
@@ -131,7 +132,7 @@ export class ApiSettingsPage {
               modelInput &&
               (!modelInput.value || modelInput.value.trim() === "")
             ) {
-              modelInput.value = "gemini-2.5-pro";
+              modelInput.value = modelDefaults.geminiModel;
             }
           }
           // 若切换到 Anthropic 且未填写，填充默认 URL 与模型
@@ -150,7 +151,7 @@ export class ApiSettingsPage {
               modelInput &&
               (!modelInput.value || modelInput.value.trim() === "")
             ) {
-              modelInput.value = "claude-3-5-sonnet-20241022";
+              modelInput.value = modelDefaults.anthropicModel;
             }
           }
           // 若切换到 OpenRouter 且未填写，填充默认
@@ -189,7 +190,7 @@ export class ApiSettingsPage {
               modelInput &&
               (!modelInput.value || modelInput.value.trim() === "")
             ) {
-              modelInput.value = "doubao-seed-1-8-251228";
+              modelInput.value = modelDefaults.volcanoArkModel;
             }
           }
           // 若切换到 Ollama 且未填写，填充本地默认
@@ -277,7 +278,7 @@ export class ApiSettingsPage {
           "openai",
           "openaiApiModel",
           getPref("openaiApiModel") as string,
-          "gpt-5",
+          modelDefaults.openaiApiModel,
           getString("settings-api-openai-model-help"),
         ),
       );
@@ -330,10 +331,8 @@ export class ApiSettingsPage {
           getString("settings-api-compatible-model-required"),
           "openai-compat",
           "openaiCompatModel",
-          (getPref("openaiCompatModel") as string) ||
-            (getPref("openaiApiModel") as string) ||
-            "gpt-3.5-turbo",
-          "gpt-3.5-turbo",
+          LLMEndpointManager.legacyCompatibleModel(),
+          modelDefaults.openaiCompatModel,
           getString("settings-api-compatible-model-help"),
         ),
       );
@@ -384,7 +383,7 @@ export class ApiSettingsPage {
           "google",
           "geminiModel",
           getPref("geminiModel") as string,
-          "gemini-2.5-pro",
+          modelDefaults.geminiModel,
           getString("settings-api-gemini-model-help"),
         ),
       );
@@ -421,7 +420,7 @@ export class ApiSettingsPage {
           "anthropic",
           "anthropicModel",
           getPref("anthropicModel") as string,
-          "claude-3-5-sonnet-20241022",
+          modelDefaults.anthropicModel,
           getString("settings-api-anthropic-model-help"),
         ),
       );
@@ -496,7 +495,7 @@ export class ApiSettingsPage {
           "volcanoark",
           "volcanoArkModel",
           getPref("volcanoArkModel") as string,
-          "doubao-seed-1-8-251228",
+          modelDefaults.volcanoArkModel,
           getString("settings-api-volcanoark-model-help"),
         ),
       );
@@ -3749,19 +3748,19 @@ export class ApiSettingsPage {
     // OpenAI 默认（已改为新接口）
     setPref("openaiApiUrl", "https://api.openai.com/v1/responses");
     setPref("openaiApiKey", "");
-    setPref("openaiApiModel", "gpt-5");
+    setPref("openaiApiModel", modelDefaults.openaiApiModel);
     // OpenAI 兼容默认
     setPref("openaiCompatApiUrl", "https://api.openai.com/v1/chat/completions");
     setPref("openaiCompatApiKey", "");
-    setPref("openaiCompatModel", "gpt-3.5-turbo");
+    setPref("openaiCompatModel", modelDefaults.openaiCompatModel);
     // Gemini 默认
     setPref("geminiApiUrl", "https://generativelanguage.googleapis.com");
     setPref("geminiApiKey", "");
-    setPref("geminiModel", "gemini-2.5-pro");
+    setPref("geminiModel", modelDefaults.geminiModel);
     // Anthropic 默认
     setPref("anthropicApiUrl", "https://api.anthropic.com");
     setPref("anthropicApiKey", "");
-    setPref("anthropicModel", "claude-3-5-sonnet-20241022");
+    setPref("anthropicModel", modelDefaults.anthropicModel);
     setPref(
       "openRouterApiUrl",
       "https://openrouter.ai/api/v1/chat/completions",
@@ -3774,7 +3773,7 @@ export class ApiSettingsPage {
       "https://ark.cn-beijing.volces.com/api/v3/responses",
     );
     setPref("volcanoArkApiKey", "");
-    setPref("volcanoArkModel", "doubao-seed-1-8-251228");
+    setPref("volcanoArkModel", modelDefaults.volcanoArkModel);
     setPref("ollamaApiUrl", "http://localhost:11434");
     setPref("ollamaApiKey", "");
     setPref("ollamaModel", "llama3.2");

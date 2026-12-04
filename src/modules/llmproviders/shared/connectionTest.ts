@@ -1,4 +1,5 @@
 import { getString } from "../../../utils/locale";
+import modelDefaults from "../../../utils/modelDefaults.json";
 import type { LLMOptions } from "../types";
 
 export type ConnectionTestMode = "text" | "pdf-base64";
@@ -12,6 +13,20 @@ export type ConnectionTestInput = {
 
 export const CONNECTION_TEST_TEXT =
   "Please respond with 'OK' to confirm connection.";
+
+// Thinking tokens share the output budget with the visible connection-test reply.
+const reasoningModels = new Set([
+  modelDefaults.openaiApiModel,
+  modelDefaults.openaiCompatModel,
+  modelDefaults.geminiModel,
+  modelDefaults.anthropicModel,
+  modelDefaults.volcanoArkModel,
+  modelDefaults.deepseekModel,
+]);
+
+export function connectionTestTokenLimit(model?: string): number {
+  return reasoningModels.has(model || "") ? 1024 : 16;
+}
 
 const CONNECTION_TEST_PDF_PROMPT =
   "Read the attached PDF and follow its instruction.";

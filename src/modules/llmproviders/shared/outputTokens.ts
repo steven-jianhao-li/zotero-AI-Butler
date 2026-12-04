@@ -1,3 +1,4 @@
+import modelDefaults from "../../../utils/modelDefaults.json";
 import type { LLMOptions } from "../types";
 import { getString } from "../../../utils/locale";
 import { deriveAnthropicModelsUrl } from "./modelList";
@@ -61,7 +62,7 @@ export async function getAnthropicMaxTokens(
 ): Promise<number> {
   validateOutputTokens(options.maxTokens);
   throwIfAborted(options.abortSignal);
-  const url = `${deriveAnthropicModelsUrl(options.apiUrl)}/${encodeURIComponent(options.model || "claude-3-5-sonnet-20241022")}`;
+  const url = `${deriveAnthropicModelsUrl(options.apiUrl)}/${encodeURIComponent(options.model?.trim() || modelDefaults.anthropicModel)}`;
   const headers = mergeRequestHeaders(
     { "x-api-key": options.apiKey || "", "anthropic-version": "2023-06-01" },
     options.customHeaders,

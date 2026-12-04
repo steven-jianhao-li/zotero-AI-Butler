@@ -1,5 +1,7 @@
+import modelDefaults from "../utils/modelDefaults.json";
 import { getString } from "../utils/locale";
-import { getPref, setPref } from "../utils/prefs";
+import { getPref, getUserPref, setPref } from "../utils/prefs";
+import { defaultCompatibleModel } from "./llmproviders/shared/generationParams";
 import type { ProviderId } from "./apiKeyManager";
 import { normalizeReasoningEffortSetting } from "./llmproviders/shared/reasoning";
 import type { LLMReasoningEffortSetting } from "./llmproviders/types";
@@ -48,25 +50,25 @@ const PROVIDER_DEFAULTS: Record<
   "openai-compat": {
     labelKey: "llm-endpoint-provider-openai-compat",
     apiUrl: "https://api.openai.com/v1/chat/completions",
-    model: "gpt-3.5-turbo",
+    model: modelDefaults.openaiCompatModel,
     reasoningEffort: "default",
   },
   openai: {
     labelKey: "llm-endpoint-provider-openai",
     apiUrl: "https://api.openai.com/v1/responses",
-    model: "gpt-5",
+    model: modelDefaults.openaiApiModel,
     reasoningEffort: "medium",
   },
   google: {
     labelKey: "llm-endpoint-provider-google",
     apiUrl: "https://generativelanguage.googleapis.com",
-    model: "gemini-2.5-pro",
+    model: modelDefaults.geminiModel,
     reasoningEffort: "default",
   },
   anthropic: {
     labelKey: "llm-endpoint-provider-anthropic",
     apiUrl: "https://api.anthropic.com",
-    model: "claude-3-5-sonnet-20241022",
+    model: modelDefaults.anthropicModel,
     reasoningEffort: "default",
   },
   openrouter: {
@@ -78,7 +80,7 @@ const PROVIDER_DEFAULTS: Record<
   volcanoark: {
     labelKey: "llm-endpoint-provider-volcanoark",
     apiUrl: "https://ark.cn-beijing.volces.com/api/v3/responses",
-    model: "doubao-seed-1-8-251228",
+    model: modelDefaults.volcanoArkModel,
     reasoningEffort: "default",
   },
   ollama: {
@@ -151,15 +153,20 @@ function normalizeEndpoint(
 ): LLMEndpoint {
   const providerType = safeProviderType(raw.providerType);
   const defaults = providerDefaults(providerType);
+  const apiUrl = String(raw.apiUrl || defaults.apiUrl).trim();
   const createdAt = raw.createdAt || nowIso();
   return {
     id: String(raw.id || "").trim() || makeEndpointId(),
     name:
       String(raw.name || "").trim() || `${defaults.label} ${fallbackIndex + 1}`,
     providerType,
-    apiUrl: String(raw.apiUrl || defaults.apiUrl).trim(),
+    apiUrl,
     apiKey: String(raw.apiKey || "").trim(),
-    model: String(raw.model || defaults.model).trim(),
+    model:
+      String(raw.model || "").trim() ||
+      (providerType === "openai-compat"
+        ? defaultCompatibleModel(apiUrl)
+        : defaults.model),
     customHeaders:
       typeof raw.customHeaders === "string" ? raw.customHeaders.trim() : "",
     reasoningEffort: normalizeReasoningEffortSetting(
@@ -193,6 +200,17 @@ export class LLMEndpointManager {
     providerType: LLMEndpointProviderType,
   ): ProviderDefaults {
     return providerDefaults(providerType);
+  }
+
+  static legacyCompatibleModel(): string {
+    const apiUrl = String(getPref("openaiCompatApiUrl") || "");
+    const saved = getUserPref("openaiCompatModel")?.trim();
+    if (saved) return saved;
+    // Early configurations could store a gateway's model under the OpenAI key.
+    const legacyModel =
+      !getPref("openaiCompatModel")?.trim() &&
+      getUserPref("openaiApiModel")?.trim();
+    return legacyModel || defaultCompatibleModel(apiUrl);
   }
 
   static providerLabel(providerType: string): string {
@@ -486,7 +504,10 @@ export class LLMEndpointManager {
       providerType,
       apiUrl: this.getLegacyApiUrl(providerType) || defaults.apiUrl,
       apiKey: this.getLegacyApiKey(providerType),
-      model: this.getLegacyModel(providerType) || defaults.model,
+      model:
+        providerType === "openai-compat"
+          ? this.legacyCompatibleModel()
+          : this.getLegacyModel(providerType) || defaults.model,
       reasoningEffort: this.getLegacyReasoningEffort(providerType),
       pdfProcessMode: "global",
       enabled: true,
@@ -540,9 +561,6 @@ export class LLMEndpointManager {
       ollama: "ollamaModel",
     };
     const value = String(getPref(keyByProvider[providerType] as any) || "");
-    if (providerType === "openai-compat" && !value.trim()) {
-      return String(getPref("openaiApiModel") || "").trim();
-    }
     return value.trim();
   }
 

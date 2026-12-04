@@ -11,13 +11,14 @@
  * 3. 提供详细的错误报告
  *
  * API 说明:
- * - 使用 gemini-3-pro-image-preview 模型
+ * - Gemini 模式使用 Nano Banana Pro 生图
  * - 返回格式为 Base64 编码的图片
  *
  * @module imageClient
  * @author AI-Butler Team
  */
 
+import modelDefaults from "../utils/modelDefaults.json";
 import { getString } from "../utils/locale";
 import { getPref } from "../utils/prefs";
 import type { LLMAbortSignal } from "./llmproviders/types";
@@ -91,6 +92,22 @@ export class ImageClient {
     return this.getImageSummaryRequestTimeoutSeconds(seconds) * 1000;
   }
 
+  public static defaultImageModel(
+    mode: ImageSummaryRequestMode,
+    apiUrl = "",
+  ): string {
+    if (mode === "gemini") return modelDefaults.geminiImageModel;
+    if (
+      /^https:\/\/(?:dashscope(?:-[\w-]+)?\.aliyuncs\.com|[\w.-]+\.maas\.aliyuncs\.com)(?:\/|$)/i.test(
+        apiUrl,
+      )
+    )
+      return modelDefaults.qwenImageModel;
+    if (/^https:\/\/apihub\.agnes-ai\.com(?:\/|$)/i.test(apiUrl))
+      return modelDefaults.agnesImageModel;
+    return modelDefaults.openaiImageModel;
+  }
+
   private static normalizeRequestTimeoutMs(value?: unknown): number {
     if (value === undefined) return this.getImageSummaryRequestTimeoutMs();
 
@@ -103,7 +120,7 @@ export class ImageClient {
     return Math.max(timeout, MIN_IMAGE_SUMMARY_REQUEST_TIMEOUT_SECONDS * 1000);
   }
 
-  private static resolveRequestMode(value: unknown): ImageSummaryRequestMode {
+  public static resolveRequestMode(value: unknown): ImageSummaryRequestMode {
     const raw = String(value || "")
       .trim()
       .toLowerCase();
@@ -1652,15 +1669,13 @@ export class ImageClient {
     },
   ): Promise<ImageGenerationResult> {
     const requestMode = this.resolveRequestMode(
-      options?.requestMode ||
-        (getPref("imageSummaryRequestMode" as any) as string) ||
-        "gemini",
+      options?.requestMode || getPref("imageSummaryRequestMode") || "gemini",
     );
 
     // 从设置中获取 API 配置
     const apiKey =
       options?.apiKey || (getPref("imageSummaryApiKey" as any) as string) || "";
-    const apiUrlPref = (getPref("imageSummaryApiUrl" as any) as string) || "";
+    const apiUrlPref = getPref("imageSummaryApiUrl") || "";
     const apiUrl =
       options?.apiUrl ||
       apiUrlPref ||
@@ -1668,9 +1683,9 @@ export class ImageClient {
         ? "https://api.openai.com/v1/images/generations"
         : "https://generativelanguage.googleapis.com");
     const model =
-      options?.model ||
-      (getPref("imageSummaryModel" as any) as string) ||
-      "gemini-3-pro-image-preview";
+      options?.model?.trim() ||
+      getPref("imageSummaryModel")?.trim() ||
+      this.defaultImageModel(requestMode, apiUrl);
     const aspectRatio =
       options?.aspectRatio ||
       (getPref("imageSummaryAspectRatio" as any) as string) ||

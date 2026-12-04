@@ -16,8 +16,11 @@ import {
   parseModelListResponse,
   requestModelListJson,
 } from "./shared/modelList";
-import { buildChatCompletionTokenLimit } from "./shared/outputTokens";
-import { resolveReasoningEffort } from "./shared/reasoning";
+import {
+  compatibleChatParams,
+  defaultCompatibleModel,
+} from "./shared/generationParams";
+import { getString } from "../../utils/locale";
 import { throwIfAborted } from "./shared/requestAbort";
 import { mergeRequestHeaders } from "./shared/requestHeaders";
 import { requestLLMText } from "./shared/textTransport";
@@ -68,6 +71,12 @@ export class OpenAICompatProvider implements ILlmProvider {
     return { apiUrl, apiKey };
   }
 
+  private resolveModel(options: LLMOptions, apiUrl: string): string {
+    const model = options.model?.trim() || defaultCompatibleModel(apiUrl);
+    if (!model) throw new Error(getString("endpoint-model-empty"));
+    return model;
+  }
+
   private normalizeChatCompletionsUrl(apiUrl: string): string {
     const raw = apiUrl.trim().replace(/\/+$/, "");
     if (!raw) return raw;
@@ -87,18 +96,6 @@ export class OpenAICompatProvider implements ILlmProvider {
       },
       customHeaders,
     );
-  }
-
-  private buildGenParams(options: LLMOptions) {
-    const params: Record<string, unknown> = {
-      ...buildChatCompletionTokenLimit(options.model || "", options.maxTokens),
-    };
-    if (options.temperature !== undefined)
-      params.temperature = options.temperature;
-    if (options.topP !== undefined) params.top_p = options.topP;
-    const reasoningEffort = resolveReasoningEffort(options.reasoningEffort);
-    if (reasoningEffort) params.reasoning_effort = reasoningEffort;
-    return params;
   }
 
   private buildPdfFilePart(base64Content: string, filename = "document.pdf") {
@@ -126,7 +123,7 @@ export class OpenAICompatProvider implements ILlmProvider {
     onProgress?: ProgressCb,
   ): Promise<LLMProviderResult> {
     const { apiUrl, apiKey } = this.ensureUrlAndKey(options);
-    const model = (options.model || "gpt-3.5-turbo").trim();
+    const model = this.resolveModel(options, apiUrl);
     throwIfAborted(options.abortSignal);
 
     // Chat Completions 的消息结构
@@ -153,7 +150,7 @@ export class OpenAICompatProvider implements ILlmProvider {
     const basePayload: any = {
       model,
       messages,
-      ...this.buildGenParams(options),
+      ...compatibleChatParams(model, options),
     };
 
     return requestLLMText({
@@ -175,7 +172,7 @@ export class OpenAICompatProvider implements ILlmProvider {
     onProgress?: ProgressCb,
   ): Promise<LLMProviderResult> {
     const { apiUrl, apiKey } = this.ensureUrlAndKey(options);
-    const model = (options.model || "gpt-3.5-turbo").trim();
+    const model = this.resolveModel(options, apiUrl);
 
     const messages: Array<{
       role: "system" | "user" | "assistant";
@@ -216,7 +213,7 @@ export class OpenAICompatProvider implements ILlmProvider {
       model,
       messages,
       stream: true,
-      ...this.buildGenParams(options),
+      ...compatibleChatParams(model, options),
     } as any;
 
     return requestLLMText({
@@ -246,7 +243,7 @@ export class OpenAICompatProvider implements ILlmProvider {
 
   async testConnection(options: LLMOptions): Promise<string> {
     const { apiUrl, apiKey } = this.ensureUrlAndKey(options);
-    const model = (options.model || "gpt-3.5-turbo").trim();
+    const model = this.resolveModel(options, apiUrl);
     const testInput = getConnectionTestInput(options);
     const userContent = testInput.isBase64
       ? [
@@ -268,7 +265,7 @@ export class OpenAICompatProvider implements ILlmProvider {
           content: userContent,
         },
       ],
-      ...this.buildGenParams(options),
+      ...compatibleChatParams(model, options),
     } as any;
     const payloadStr = JSON.stringify(payload, null, 2);
 
@@ -389,7 +386,7 @@ export class OpenAICompatProvider implements ILlmProvider {
     history: ConversationMessage[] = [],
   ): Promise<LLMProviderResult> {
     const { apiUrl, apiKey } = this.ensureUrlAndKey(options);
-    const model = (options.model || "gpt-3.5-turbo").trim();
+    const model = this.resolveModel(options, apiUrl);
     throwIfAborted(options.abortSignal);
 
     if (pdfFiles.length === 0) throw new Error(providerNoPdfFiles());
@@ -437,7 +434,7 @@ export class OpenAICompatProvider implements ILlmProvider {
       model,
       messages,
       stream: true,
-      ...this.buildGenParams(options),
+      ...compatibleChatParams(model, options),
     } as any;
 
     payload.messages.push(...history);

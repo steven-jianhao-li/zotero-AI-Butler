@@ -1,3 +1,4 @@
+import modelDefaults from "../../utils/modelDefaults.json";
 import { AutoScanManager } from "../autoScanManager";
 import { LLMEndpointManager, type LLMEndpoint } from "../llmEndpointManager";
 import { getPref, setPref } from "../../utils/prefs";
@@ -10,7 +11,7 @@ import type {
 
 const DEEPSEEK_ENDPOINT_ID = "endpoint-preset-deepseek";
 const DEEPSEEK_API_URL = "https://api.deepseek.com/v1/chat/completions";
-const DEEPSEEK_MODEL = "deepseek-chat";
+const DEEPSEEK_MODEL = modelDefaults.deepseekModel;
 
 function maskApiKey(apiKey: string): string {
   const trimmed = apiKey.trim();
@@ -123,14 +124,15 @@ function getChanges(values: SetupPresetValues): SetupPresetChange[] {
 function apply(values: SetupPresetValues): void {
   const trimmedKey = values.apiKey.trim();
   const timestamp = new Date().toISOString();
+  const model = values.model || DEEPSEEK_MODEL;
   const deepSeekEndpoint: LLMEndpoint = {
     id: DEEPSEEK_ENDPOINT_ID,
     name: "DeepSeek",
     providerType: "openai-compat",
     apiUrl: DEEPSEEK_API_URL,
     apiKey: trimmedKey,
-    model: values.model || DEEPSEEK_MODEL,
-    reasoningEffort: "default",
+    model,
+    reasoningEffort: model === DEEPSEEK_MODEL ? "none" : "default",
     pdfProcessMode: "text",
     enabled: true,
     createdAt: timestamp,
@@ -143,7 +145,7 @@ function apply(values: SetupPresetValues): void {
   setPref("provider", "openai-compat");
   setPref("openaiCompatApiUrl", DEEPSEEK_API_URL);
   setPref("openaiCompatApiKey", trimmedKey);
-  setPref("openaiCompatModel", values.model || DEEPSEEK_MODEL);
+  setPref("openaiCompatModel", model);
   setPref("llmRoutingStrategy", "priority");
   setPref("pdfProcessMode", "text");
   setPref("autoScan", true);
@@ -180,7 +182,7 @@ export const deepSeekPreset: SetupPreset = {
     providerType: "openai-compat",
     apiUrl: DEEPSEEK_API_URL,
     model: DEEPSEEK_MODEL,
-    reasoningEffort: "default",
+    reasoningEffort: "none",
     pdfProcessMode: "text",
   },
   get guideSteps() {

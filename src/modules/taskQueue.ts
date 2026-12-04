@@ -466,13 +466,22 @@ export class TaskQueueManager {
       return false;
     }
 
+    // A refresh always replaces the table. Claim the task before yielding to
+    // another enqueue, and discard earlier artifact probes that finish later.
+    const forceTableRefresh =
+      artifactType === "tableFill" && options?.forceOverwrite;
+    const createdAt = task.createdAt;
     if (task.status === TaskStatus.COMPLETED) {
-      const shouldRegenerate = await this.shouldRegenerateCompletedTask(
-        task,
-        item,
-        artifactType,
-        options,
-      );
+      const shouldRegenerate =
+        forceTableRefresh ||
+        (await this.shouldRegenerateCompletedTask(
+          task,
+          item,
+          artifactType,
+          options,
+        ));
+      if (task.status !== TaskStatus.COMPLETED || task.createdAt !== createdAt)
+        return false;
       if (!shouldRegenerate) {
         logTaskQueue(`任务已完成且真实产物仍可用，跳过入队: ${task.id}`);
         return false;
@@ -488,13 +497,16 @@ export class TaskQueueManager {
     }
 
     if (task.status === TaskStatus.FAILED) {
-      if (
-        await this.shouldSkipNewFixedTaskForExistingArtifact(
+      const shouldSkip =
+        !forceTableRefresh &&
+        (await this.shouldSkipNewFixedTaskForExistingArtifact(
           item,
           artifactType,
           options,
-        )
-      ) {
+        ));
+      if (task.status !== TaskStatus.FAILED || task.createdAt !== createdAt)
+        return false;
+      if (shouldSkip) {
         logTaskQueue(
           `失败任务已有可用产物且当前策略为跳过，标记完成: ${task.id}`,
         );

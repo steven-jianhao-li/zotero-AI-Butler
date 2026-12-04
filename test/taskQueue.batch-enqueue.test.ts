@@ -36,6 +36,10 @@ type QueueFixture = Pick<TaskQueueManager, keyof TaskQueueManager> & {
 };
 
 const queuePref = "extensions.zotero.aibutler.taskQueue";
+const finishedTableStatuses = [
+  TaskStatus.COMPLETED,
+  TaskStatus.FAILED,
+] as const;
 
 function paper(id: number): Zotero.Item {
   return {
@@ -241,6 +245,40 @@ describe("TaskQueue batch enqueue (#415)", function () {
     expect(writes).to.have.length(writeCount);
     expect(executions).to.deep.equal([]);
   });
+
+  for (const status of finishedTableStatuses) {
+    it(`accepts one simultaneous refresh of a ${status} table despite an older fill request`, async function () {
+      const manager = queue();
+      const item = paper(1);
+      const id = await manager.addTableFillTask(item, false);
+      manager.tasks.get(id)!.status = status;
+      let finishProbe!: () => void;
+      const delayedProbe = new Promise<void>((resolve) => {
+        finishProbe = resolve;
+      });
+      let firstProbe = true;
+      TaskArtifacts.probe = async () => {
+        if (firstProbe) {
+          firstProbe = false;
+          await delayedProbe;
+        }
+        return { exists: status === TaskStatus.FAILED };
+      };
+
+      const ordinaryFill = manager.addTableFillTask(item, false);
+      const accepted = await Promise.all([
+        manager.refreshTableTasks([item]),
+        manager.refreshTableTasks([item]),
+      ]);
+      finishProbe();
+      await ordinaryFill;
+
+      expect(accepted.flat()).to.deep.equal([id]);
+      expect(executions).to.deep.equal([id]);
+      expect(manager.getTask(id)?.status).to.equal(TaskStatus.PRIORITY);
+      expect(manager.getTask(id)?.options?.forceOverwrite).to.equal(true);
+    });
+  }
 
   it("shows the table refresh menu only when both the feature and menu entry are enabled", function () {
     const feature = `${config.prefsPrefix}.enableTableFeature`;

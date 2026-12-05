@@ -19,7 +19,10 @@ import { isLegacyHost } from "../compatibility/host";
 import {
   isTableFeatureEnabled,
   isSidebarModuleEnabled,
+  getSidebarModuleOrder,
+  getSidebarModuleVisibility,
   type SidebarModuleId,
+  type SidebarModuleVisibility,
 } from "./uiCustomization";
 import {
   LLMNoteMetadataService,
@@ -270,42 +273,50 @@ type SidebarTabDefinition = {
   id: SidebarTabId;
   labelKey: string;
   icon: string;
-  isAvailable: () => boolean;
+  /** Settings modules shown in this tab; the tab follows the earliest enabled one. */
+  modules: SidebarModuleId[];
 };
+
+type RenderedSidebarTabs = {
+  visibilityKey: string;
+  orderKey: string;
+  reorder: (tabs: SidebarTabDefinition[]) => void;
+};
+
+// Live tab bars (item pane and every open reader), so order-only changes can
+// be applied in place without rebuilding panels or dropping chat drafts.
+const renderedSidebarTabs = new Map<HTMLElement, RenderedSidebarTabs>();
 
 const SIDEBAR_TAB_DEFINITIONS: SidebarTabDefinition[] = [
   {
     id: "chat",
     labelKey: "itempane-tab-chat",
     icon: "◌",
-    isAvailable: () =>
-      isSidebarModuleEnabled("actionButtons") ||
-      isSidebarModuleEnabled("quickChat"),
+    modules: ["actionButtons", "quickChat"],
   },
   {
     id: "deepRead",
     labelKey: "itempane-tab-deep-read",
     icon: "◇",
-    isAvailable: () => isSidebarModuleEnabled("deepRead"),
+    modules: ["deepRead"],
   },
   {
     id: "summary",
     labelKey: "itempane-tab-summary",
     icon: "✦",
-    isAvailable: () => isSidebarModuleEnabled("note"),
+    modules: ["note"],
   },
   {
     id: "mindmap",
     labelKey: "itempane-tab-mindmap",
     icon: "🧠",
-    isAvailable: () => isSidebarModuleEnabled("mindmap"),
+    modules: ["mindmap"],
   },
   {
     id: "quickRead",
     labelKey: "itempane-tab-quick-read",
     icon: "⌁",
-    isAvailable: () =>
-      isSidebarModuleEnabled("table") || isSidebarModuleEnabled("imageSummary"),
+    modules: ["table", "imageSummary"],
   },
 ];
 
@@ -855,9 +866,25 @@ export function registerItemPaneSection(
 }
 
 /**
+ * 设置页保存后调用，把新设置应用到已打开的侧边栏。
+ *
+ * 模块顺序总是原地重排，不重建面板。只有设置页判断这次保存改了
+ * 顺序以外的设置（`rebuild`）时，才重建当前侧边栏；只改顺序或没有
+ * 变化时，当前标签和未发送的对话草稿都会保留。
+ */
+export async function applySidebarSettingsChange(options: {
+  rebuild: boolean;
+}): Promise<void> {
+  reorderRenderedSidebarTabs();
+  if (options.rebuild) {
+    await refreshCurrentItemPaneSection({ force: true });
+  }
+}
+
+/**
  * 立即重绘当前条目侧边栏区块。
  *
- * 设置页保存侧边栏显示/排序后调用，避免用户需要重新选择文献才能看到变化。
+ * 用于侧栏的刷新按钮，以及设置页保存了需要重建的设置之后。
  */
 export async function refreshCurrentItemPaneSection(options?: {
   force?: boolean;
@@ -1034,7 +1061,8 @@ function renderItemPaneSection(
     resetQuickChatState(item.id);
   }
 
-  const tabs = getAvailableSidebarTabs();
+  const visibility = getSidebarModuleVisibility();
+  const tabs = getAvailableSidebarTabs(visibility);
   if (tabs.length === 0) {
     const hint = doc.createElement("div");
     hint.className = "ai-butler-sidebar-empty";
@@ -1218,6 +1246,21 @@ function renderItemPaneSection(
 
   activateTab(activeTab);
 
+  renderedSidebarTabs.set(body, {
+    visibilityKey: getSidebarTabVisibilityKey(visibility),
+    orderKey: getSidebarTabOrderKey(tabs),
+    reorder: (nextTabs) =>
+      reorderSidebarTabBar(
+        nextTabs,
+        tabs,
+        nav,
+        tabButtons,
+        overflowMenuItems,
+        moreWrap,
+        moreMenu,
+      ),
+  });
+
   sidebarWorkspaceLayoutCleanups.set(
     body,
     bindSidebarWorkspaceLayout(body, nav, () => {
@@ -1384,6 +1427,7 @@ function canElementScrollVertically(
 }
 
 function cleanupSidebarWorkspace(body: HTMLElement): void {
+  renderedSidebarTabs.delete(body);
   for (const operation of [activeQuickChatRequest, quickChatPdfLoad]) {
     if (operation && body.contains(operation.owner)) {
       operation.controller.abort(
@@ -1750,8 +1794,87 @@ function ensureSidebarWorkspaceStyles(doc: Document): void {
   if (styleHost) styleHost.appendChild(style);
 }
 
-function getAvailableSidebarTabs(): SidebarTabDefinition[] {
-  return SIDEBAR_TAB_DEFINITIONS.filter((tab) => tab.isAvailable());
+/**
+ * Enabled tabs, ordered like the sidebar modules in settings. A tab that
+ * groups several modules takes the position of its earliest enabled module.
+ */
+function getAvailableSidebarTabs(
+  visibility: SidebarModuleVisibility = getSidebarModuleVisibility(),
+  order: SidebarModuleId[] = getSidebarModuleOrder(),
+): SidebarTabDefinition[] {
+  const rank = (tab: SidebarTabDefinition): number =>
+    Math.min(
+      ...tab.modules
+        .filter((id) => visibility[id])
+        .map((id) => {
+          const index = order.indexOf(id);
+          return index < 0 ? order.length : index;
+        }),
+    );
+  return SIDEBAR_TAB_DEFINITIONS.filter((tab) =>
+    tab.modules.some((id) => visibility[id]),
+  )
+    .map((tab, index) => ({ tab, index, rank: rank(tab) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ tab }) => tab);
+}
+
+function getSidebarTabVisibilityKey(
+  visibility: SidebarModuleVisibility,
+): string {
+  return JSON.stringify(visibility);
+}
+
+function getSidebarTabOrderKey(tabs: SidebarTabDefinition[]): string {
+  return tabs.map((tab) => tab.id).join(",");
+}
+
+/**
+ * Applies a changed module order to every rendered tab bar whose module
+ * visibility is unchanged. Tab bars already in this order are left alone.
+ */
+function reorderRenderedSidebarTabs(): void {
+  if (renderedSidebarTabs.size === 0) return;
+  const visibility = getSidebarModuleVisibility();
+  const visibilityKey = getSidebarTabVisibilityKey(visibility);
+  const tabs = getAvailableSidebarTabs(visibility);
+  const orderKey = getSidebarTabOrderKey(tabs);
+  for (const [body, rendered] of renderedSidebarTabs) {
+    if (!body.isConnected) {
+      renderedSidebarTabs.delete(body);
+      continue;
+    }
+    if (rendered.visibilityKey !== visibilityKey) continue;
+    if (rendered.orderKey === orderKey) continue;
+    rendered.reorder(tabs);
+    rendered.orderKey = orderKey;
+  }
+}
+
+/**
+ * Moves existing tab buttons and overflow menu items into the new order.
+ * Panels stay where they are, so the active tab and any drafts survive.
+ */
+function reorderSidebarTabBar(
+  nextTabs: SidebarTabDefinition[],
+  tabs: SidebarTabDefinition[],
+  nav: HTMLElement,
+  tabButtons: Map<SidebarTabId, HTMLButtonElement>,
+  overflowMenuItems: Map<SidebarTabId, HTMLButtonElement>,
+  moreWrap: HTMLElement,
+  moreMenu: HTMLElement,
+): void {
+  const current = new Set(tabs.map((tab) => tab.id));
+  const ordered = nextTabs.filter((tab) => current.has(tab.id));
+  if (ordered.length !== tabs.length) return;
+  tabs.splice(0, tabs.length, ...ordered);
+  for (const tab of tabs) {
+    const button = tabButtons.get(tab.id);
+    const menuItem = overflowMenuItems.get(tab.id);
+    if (button) nav.insertBefore(button, moreWrap);
+    if (menuItem) moreMenu.appendChild(menuItem);
+  }
+  applySidebarTabOverflow(nav, tabs, tabButtons, overflowMenuItems, moreWrap);
 }
 
 function getSidebarTabLabel(tab: SidebarTabDefinition): string {
@@ -1787,16 +1910,8 @@ function applySidebarTabOverflow(
   if (fits()) return;
 
   moreWrap.style.display = "block";
-  const hidePriority: SidebarTabId[] = [
-    "quickRead",
-    "summary",
-    "deepRead",
-    "mindmap",
-    "chat",
-  ];
-  const orderedTabs = hidePriority
-    .map((id) => tabs.find((tab) => tab.id === id))
-    .filter((tab): tab is SidebarTabDefinition => !!tab);
+  // Collapse from the end so the leading tabs in the user's order stay visible.
+  const orderedTabs = [...tabs].reverse();
 
   for (const tab of orderedTabs) {
     if (fits()) break;
@@ -8033,4 +8148,8 @@ async function copyToClipboard(doc: Document, text: string): Promise<void> {
   }
 }
 
-export default { registerItemPaneSection, refreshCurrentItemPaneSection };
+export default {
+  registerItemPaneSection,
+  refreshCurrentItemPaneSection,
+  applySidebarSettingsChange,
+};

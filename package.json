@@ -51,7 +51,7 @@
     "test:summary-clipboard": "node --test test/summaryClipboard.test.mjs",
     "test:deepread-recovery": "node --test test/deepReadRecovery.test.mjs",
     "test:epub": "node --test test/epubExtraction.test.mjs",
-    "test:sidebar": "node --test test/sidebarViewport.test.mjs test/quickChatThreads.test.mjs test/uiRefresh.test.mjs",
+    "test:sidebar": "node --test test/sidebarViewport.test.mjs test/sidebarTabOrder.test.mjs test/quickChatThreads.test.mjs test/uiRefresh.test.mjs",
     "test:onboarding": "node --test test/onboardingNavigation.test.mjs",
     "test:compat": "node --test test/compatibility.test.mjs",
     "test:katex-assets": "node --test test/katexAssets.test.mjs",

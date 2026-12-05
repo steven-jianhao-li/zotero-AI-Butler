@@ -223,20 +223,29 @@ test("overflow collapses the trailing tabs and keeps the active one", () => {
   assert.equal(bar.moreWrap.style.display, "block");
 });
 
-test("an order-only settings change reorders open sidebars in place (#469)", async () => {
-  const { sidebar, ui } = sidebarFixture({
-    sidebarModuleVisibility: visibility(),
-  });
+function renderedBarFixture(prefs = { sidebarModuleVisibility: visibility() }) {
+  const fixture = sidebarFixture(prefs);
+  const { sidebar, ui } = fixture;
   const tabs = sidebar.getAvailableSidebarTabs();
   const bar = tabBarFixture(tabs, "deepRead", 10);
-  const body = { isConnected: true, innerHTML: "unsent draft" };
+  // A rebuild clears innerHTML before it looks for the document.
+  const body = {
+    isConnected: true,
+    innerHTML: "unsent draft",
+    get childNodes() {
+      return this.innerHTML ? [{}] : [];
+    },
+    querySelector: () => null,
+  };
   sidebar.setRenderContext(body, { id: 1, isRegularItem: () => true });
+  let reorders = 0;
   sidebar.renderedSidebarTabs.set(body, {
     visibilityKey: sidebar.getSidebarTabVisibilityKey(
       ui.getSidebarModuleVisibility(),
     ),
     orderKey: sidebar.getSidebarTabOrderKey(tabs),
-    reorder: (next) =>
+    reorder: (next) => {
+      reorders += 1;
       sidebar.reorderSidebarTabBar(
         next,
         tabs,
@@ -245,19 +254,26 @@ test("an order-only settings change reorders open sidebars in place (#469)", asy
         bar.overflowMenuItems,
         bar.moreWrap,
         bar.moreMenu,
-      ),
+      );
+    },
   });
+  return { ...fixture, tabs, bar, body, reorders: () => reorders };
+}
 
-  ui.setSidebarModuleOrder([
-    "mindmap",
-    "deepRead",
-    "actionButtons",
-    "note",
-    "table",
-    "imageSummary",
-    "quickChat",
-  ]);
-  await sidebar.refreshCurrentItemPaneSection({ force: true });
+const MINDMAP_FIRST = [
+  "mindmap",
+  "deepRead",
+  "actionButtons",
+  "note",
+  "table",
+  "imageSummary",
+  "quickChat",
+];
+
+test("an order-only settings change reorders open sidebars in place (#469)", async () => {
+  const { sidebar, ui, tabs, bar, body } = renderedBarFixture();
+  ui.setSidebarModuleOrder(MINDMAP_FIRST);
+  await sidebar.applySidebarSettingsChange({ rebuild: false });
 
   assert.equal(body.innerHTML, "unsent draft");
   assert.deepEqual(ids(tabs), ["mindmap", "deepRead", "chat"]);
@@ -272,32 +288,124 @@ test("an order-only settings change reorders open sidebars in place (#469)", asy
   );
 });
 
-test("a visibility change still rebuilds the sidebar", async () => {
-  const { sidebar, ui } = sidebarFixture({
+test("saving again after the auto-save keeps the unsent draft", async () => {
+  const { sidebar, ui, body, reorders } = renderedBarFixture();
+  ui.setSidebarModuleOrder(MINDMAP_FIRST);
+  // Auto-save, then the user clicks Save with nothing else changed.
+  await sidebar.applySidebarSettingsChange({ rebuild: false });
+  await sidebar.applySidebarSettingsChange({ rebuild: false });
+  assert.equal(body.innerHTML, "unsent draft");
+  assert.equal(reorders(), 1);
+});
+
+test("a save that changes other settings still rebuilds the sidebar", async () => {
+  const { sidebar, ui, body, reorders } = renderedBarFixture();
+  ui.setSidebarModuleVisibility(JSON.parse(visibility({ mindmap: false })));
+  ui.setSidebarModuleOrder(MINDMAP_FIRST);
+  await sidebar.applySidebarSettingsChange({ rebuild: true });
+  assert.equal(reorders(), 0);
+  assert.equal(body.innerHTML, "");
+});
+
+test("the sidebar refresh button still rebuilds after an order change", async () => {
+  const { sidebar, ui, body } = renderedBarFixture();
+  ui.setSidebarModuleOrder(MINDMAP_FIRST);
+  await sidebar.refreshCurrentItemPaneSection({ force: true });
+  assert.equal(body.innerHTML, "");
+});
+
+function uiSettingsSource() {
+  return readFileSync(
+    new URL("../src/modules/views/settings/UiSettingsPage.ts", import.meta.url),
+    "utf8",
+  );
+}
+
+function settingsPageFixture(prefs) {
+  const store = { ...prefs };
+  const prefsModule = {
+    getPref: (key) => store[key],
+    setPref: (key, value) => {
+      store[key] = value;
+    },
+  };
+  const ui = run(compile("modules/uiCustomization.ts"), {
+    "../utils/prefs": prefsModule,
+  });
+  const page = run(
+    compile(
+      "modules/views/settings/UiSettingsPage.ts",
+      "\nexport { readSidebarRebuildPrefs, SIDEBAR_REBUILD_PREFS };",
+    ),
+    { "../../../utils/prefs": prefsModule, "../../uiCustomization": ui },
+  );
+  return { page, ui, store };
+}
+
+test("settings saves rebuild the sidebar only when something besides the order changed", () => {
+  const { page, ui, store } = settingsPageFixture({
+    sidebarModuleVisibility: visibility(),
+    markdownTheme: "github",
+  });
+  const before = page.readSidebarRebuildPrefs();
+  ui.setSidebarModuleOrder(MINDMAP_FIRST);
+  assert.equal(page.readSidebarRebuildPrefs(), before);
+
+  store.markdownTheme = "academic";
+  assert.notEqual(page.readSidebarRebuildPrefs(), before);
+  store.markdownTheme = "github";
+  ui.setSidebarModuleVisibility(JSON.parse(visibility({ mindmap: false })));
+  assert.notEqual(page.readSidebarRebuildPrefs(), before);
+});
+
+test("the first save normalizing stored JSON prefs does not rebuild the sidebar", () => {
+  // Older defaults lack menu items added later; saving rewrites them in full.
+  const { page, ui } = settingsPageFixture({
+    sidebarModuleVisibility: visibility(),
+    contextMenuItemVisibility: JSON.stringify({ generateSummary: true }),
+    contextMenuItemOrder: JSON.stringify(["dashboard", "generateSummary"]),
+  });
+  const before = page.readSidebarRebuildPrefs();
+  ui.setContextMenuItemVisibility(ui.getContextMenuItemVisibility());
+  ui.setContextMenuItemOrder(ui.getContextMenuItemOrder());
+  ui.setSidebarModuleVisibility(ui.getSidebarModuleVisibility());
+  assert.equal(page.readSidebarRebuildPrefs(), before);
+});
+
+test("the first save writing unset prefs with their fallback does not rebuild", () => {
+  const { page, store } = settingsPageFixture({
     sidebarModuleVisibility: visibility(),
   });
-  const tabs = sidebar.getAvailableSidebarTabs();
-  const body = { isConnected: true };
-  let reordered = false;
-  sidebar.renderedSidebarTabs.set(body, {
-    visibilityKey: sidebar.getSidebarTabVisibilityKey(
-      ui.getSidebarModuleVisibility(),
-    ),
-    orderKey: sidebar.getSidebarTabOrderKey(tabs),
-    reorder: () => {
-      reordered = true;
-    },
-  });
-  ui.setSidebarModuleVisibility({ mindmap: false });
-  ui.setSidebarModuleOrder([
-    "deepRead",
-    "actionButtons",
-    "note",
-    "table",
-    "imageSummary",
-    "mindmap",
-    "quickChat",
-  ]);
-  await sidebar.refreshCurrentItemPaneSection({ force: true });
-  assert.equal(reordered, false);
+  const before = page.readSidebarRebuildPrefs();
+  store.tableStrategy = "skip";
+  store.markdownTheme = "github";
+  assert.equal(page.readSidebarRebuildPrefs(), before);
+  store.markdownTheme = "academic";
+  assert.notEqual(page.readSidebarRebuildPrefs(), before);
+});
+
+test("every pref the UI settings page saves, except the order, can trigger a rebuild", () => {
+  const source = uiSettingsSource();
+  const save = source.slice(
+    source.indexOf("const saveCurrentSettings"),
+    source.indexOf("scheduleAutoSave = () =>"),
+  );
+  const saved = new Set(
+    [...save.matchAll(/setPref\(\s*"(\w+)"/g)].map((m) => m[1]),
+  );
+  // uiCustomization setters write the pref named after them.
+  for (const [, name] of save.matchAll(
+    /\bset((?:ContextMenu|SidebarModule)\w+)\(/g,
+  )) {
+    saved.add(name[0].toLowerCase() + name.slice(1));
+  }
+  const { page } = settingsPageFixture({});
+  const rebuildPrefs = new Set(page.SIDEBAR_REBUILD_PREFS);
+  assert.ok(saved.has("sidebarModuleOrder"));
+  assert.equal(rebuildPrefs.has("sidebarModuleOrder"), false);
+  saved.delete("sidebarModuleOrder");
+  assert.deepEqual(
+    [...saved].filter((key) => !rebuildPrefs.has(key)),
+    [],
+  );
 });

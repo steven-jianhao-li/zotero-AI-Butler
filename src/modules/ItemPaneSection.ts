@@ -866,18 +866,30 @@ export function registerItemPaneSection(
 }
 
 /**
+ * 设置页保存后调用，把新设置应用到已打开的侧边栏。
+ *
+ * 模块顺序总是原地重排，不重建面板。只有设置页判断这次保存改了
+ * 顺序以外的设置（`rebuild`）时，才重建当前侧边栏；只改顺序或没有
+ * 变化时，当前标签和未发送的对话草稿都会保留。
+ */
+export async function applySidebarSettingsChange(options: {
+  rebuild: boolean;
+}): Promise<void> {
+  reorderRenderedSidebarTabs();
+  if (options.rebuild) {
+    await refreshCurrentItemPaneSection({ force: true });
+  }
+}
+
+/**
  * 立即重绘当前条目侧边栏区块。
  *
- * 设置页保存侧边栏显示/排序后调用，避免用户需要重新选择文献才能看到变化。
+ * 用于侧栏的刷新按钮，以及设置页保存了需要重建的设置之后。
  */
 export async function refreshCurrentItemPaneSection(options?: {
   force?: boolean;
 }): Promise<void> {
-  const reorderedBodies = reorderRenderedSidebarTabs();
   if (!sidebarRenderContext) return;
-  // An order-only change has already been applied in place; rebuilding would
-  // reset panels and discard unsent chat input.
-  if (reorderedBodies.has(sidebarRenderContext.body)) return;
   if (sidebarNoteEditState) {
     const doc = sidebarRenderContext.body.ownerDocument;
     if (doc) {
@@ -1819,11 +1831,10 @@ function getSidebarTabOrderKey(tabs: SidebarTabDefinition[]): string {
 
 /**
  * Applies a changed module order to every rendered tab bar whose module
- * visibility is unchanged. Returns the bodies that were reordered in place.
+ * visibility is unchanged. Tab bars already in this order are left alone.
  */
-function reorderRenderedSidebarTabs(): Set<HTMLElement> {
-  const reordered = new Set<HTMLElement>();
-  if (renderedSidebarTabs.size === 0) return reordered;
+function reorderRenderedSidebarTabs(): void {
+  if (renderedSidebarTabs.size === 0) return;
   const visibility = getSidebarModuleVisibility();
   const visibilityKey = getSidebarTabVisibilityKey(visibility);
   const tabs = getAvailableSidebarTabs(visibility);
@@ -1837,9 +1848,7 @@ function reorderRenderedSidebarTabs(): Set<HTMLElement> {
     if (rendered.orderKey === orderKey) continue;
     rendered.reorder(tabs);
     rendered.orderKey = orderKey;
-    reordered.add(body);
   }
-  return reordered;
 }
 
 /**
@@ -8139,4 +8148,8 @@ async function copyToClipboard(doc: Document, text: string): Promise<void> {
   }
 }
 
-export default { registerItemPaneSection, refreshCurrentItemPaneSection };
+export default {
+  registerItemPaneSection,
+  refreshCurrentItemPaneSection,
+  applySidebarSettingsChange,
+};

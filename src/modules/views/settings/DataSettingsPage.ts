@@ -314,6 +314,7 @@ export class DataSettingsPage {
           return;
         }
       });
+      TaskQueueManager.getInstance().reloadSettings();
       new ztoolkit.ProgressWindow(getString("settings-data-import-title"))
         .createLine({
           text: getString("settings-data-import-success"),
@@ -368,6 +369,7 @@ export class DataSettingsPage {
     setPref("maxRetries", "3");
     setPref("batchSize", "1");
     setPref("batchInterval", "60");
+    TaskQueueManager.getInstance().reloadSettings();
     clearPref("customPrompts");
     clearPref("multiRoundPromptTemplates");
     clearPref("multiRoundPromptTemplateId");

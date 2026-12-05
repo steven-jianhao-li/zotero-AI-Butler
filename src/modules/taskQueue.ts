@@ -28,6 +28,7 @@ import { LLMIncompleteError } from "./llmproviders/shared/completion";
 
 import { getString } from "../utils/locale";
 import { getPref } from "../utils/prefs";
+import { getConfiguredTableReviewPrompt } from "../utils/prompts";
 import { NoteGenerator } from "./noteGenerator";
 import { ContentExtractor } from "./contentExtractor";
 import { PDFExtractor, PDFTextExtractionError } from "./pdfExtractor";
@@ -281,6 +282,7 @@ export interface TaskItem {
   collectionId?: number;
   pdfAttachmentIds?: number[];
   reviewName?: string;
+  reviewPrompt?: string;
   tableTemplate?: string;
   /** 针对性提问任务参数 */
   targetedPrompt?: string;
@@ -327,6 +329,15 @@ function getDeletedFixedTaskKey(
   taskType: AutoSuppressibleTaskType,
 ): string {
   return `${itemId}:${taskType}`;
+}
+
+/**
+ * 解析正整数设置项，非法值或小于 1 时回退到默认值
+ */
+function parsePositiveIntPref(value: unknown, fallback: number): number {
+  const parsed = parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return parsed;
 }
 
 /**
@@ -433,6 +444,7 @@ export class TaskQueueManager {
 
   /** 是否正在运行 */
   private isRunning: boolean = false;
+  private isShutDown = false;
 
   /**
    * 私有构造函数(单例模式)
@@ -1290,7 +1302,7 @@ export class TaskQueueManager {
           this.start();
         }
         if (priority) {
-          this.executeMindmapTask(taskId).catch((e) => {
+          this.executeTask(taskId).catch((e) => {
             logTaskQueue(`思维导图任务执行失败: ${e}`);
           });
         }
@@ -1322,7 +1334,7 @@ export class TaskQueueManager {
     }
 
     if (priority) {
-      this.executeMindmapTask(taskId).catch((e) => {
+      this.executeTask(taskId).catch((e) => {
         logTaskQueue(`思维导图任务执行失败: ${e}`);
       });
     }
@@ -1687,6 +1699,8 @@ export class TaskQueueManager {
       collectionId: collection.id,
       pdfAttachmentIds: pdfAttachments.map((p) => p.id),
       reviewName,
+      reviewPrompt:
+        prompt || getConfiguredTableReviewPrompt(getPref("tableReviewPrompt")),
       tableTemplate,
     };
 
@@ -1696,7 +1710,7 @@ export class TaskQueueManager {
     logTaskQueue(`添加综述任务: ${task.title} (${taskId})`);
 
     // 立即执行
-    this.executeReviewTask(taskId, prompt).catch((e) => {
+    this.executeTask(taskId).catch((e) => {
       logTaskQueue(`综述任务执行失败: ${e}`);
     });
 
@@ -1706,10 +1720,7 @@ export class TaskQueueManager {
   /**
    * 执行综述任务
    */
-  private async executeReviewTask(
-    taskId: string,
-    prompt?: string,
-  ): Promise<void> {
+  private async executeReviewTask(taskId: string): Promise<void> {
     const task = this.tasks.get(taskId);
     if (!task || task.taskType !== "review") return;
 
@@ -1765,7 +1776,7 @@ export class TaskQueueManager {
         collection,
         pdfAttachments,
         reviewName,
-        prompt || "",
+        task.reviewPrompt || "",
         task.tableTemplate || "",
         (message: string, progress: number) => {
           task.progress = progress;
@@ -1866,7 +1877,7 @@ export class TaskQueueManager {
     logTaskQueue(`添加针对性提问任务: ${task.title} (${taskId})`);
 
     // 立即执行
-    this.executeTargetedQuestionTask(taskId).catch((e) => {
+    this.executeTask(taskId).catch((e) => {
       logTaskQueue(`针对性提问任务执行失败: ${e}`);
     });
 
@@ -2448,9 +2459,26 @@ export class TaskQueueManager {
   // ==================== 执行器控制 ====================
 
   /**
+   * 按当前执行间隔重建定时器
+   *
+   * 调用方需保证执行器处于运行状态；已存在的定时器会先被清除。
+   */
+  private startExecutorTimer(): void {
+    if (this.executorTimerId !== null) {
+      clearInterval(this.executorTimerId);
+      this.executorTimerId = null;
+    }
+
+    this.executorTimerId = globalThis.setInterval(() => {
+      this.executeNextBatch();
+    }, this.executionInterval) as unknown as number;
+  }
+
+  /**
    * 启动队列执行器
    */
   public start(): void {
+    if (this.isShutDown) return;
     if (this.isRunning) {
       logTaskQueue("队列执行器已在运行");
       return;
@@ -2463,9 +2491,7 @@ export class TaskQueueManager {
     this.executeNextBatch();
 
     // 设置定时器
-    this.executorTimerId = setInterval(() => {
-      this.executeNextBatch();
-    }, this.executionInterval) as any as number;
+    this.startExecutorTimer();
   }
 
   /**
@@ -2487,6 +2513,15 @@ export class TaskQueueManager {
     logTaskQueue("停止队列执行器");
   }
 
+  /** Stop dispatch and keep late completions from overwriting the next instance's snapshot. */
+  public shutdown(): void {
+    this.isShutDown = true;
+    this.stop();
+    for (const controller of this.taskAbortControllers.values()) {
+      controller.abort();
+    }
+  }
+
   /**
    * 更新执行器设置
    *
@@ -2498,15 +2533,61 @@ export class TaskQueueManager {
     this.maxConcurrency = Math.max(1, this.batchSize);
     this.executionInterval = Math.max(1, Math.floor(intervalSeconds)) * 1000;
 
-    // 如果正在运行,重启以应用新设置
+    // 如果正在运行,仅重建定时器以应用新间隔
+    // 不调用 stop()/start()，避免打断正在执行的批次
     if (this.isRunning) {
-      this.stop();
-      this.start();
+      this.startExecutorTimer();
     }
 
     logTaskQueue(
-      `更新执行器设置: 批次大小=${this.batchSize}, 间隔=${intervalSeconds}秒`,
+      `更新执行器设置: 批次大小=${this.batchSize}, 间隔=${this.executionInterval / 1000}秒`,
     );
+  }
+
+  /**
+   * 重新读取设置并应用到正在运行的执行器
+   *
+   * 供设置页保存批次大小/执行间隔后调用，避免重启 Zotero 才生效。
+   */
+  public reloadSettings(): void {
+    const previousInterval = this.executionInterval;
+    this.loadSettings();
+
+    if (this.isRunning && this.executionInterval !== previousInterval) {
+      this.startExecutorTimer();
+    }
+
+    logTaskQueue(
+      `重新加载执行器设置: 批次大小=${this.batchSize}, 间隔=${this.executionInterval / 1000}秒`,
+    );
+  }
+
+  /**
+   * 重启后恢复待处理任务
+   *
+   * 若队列中存在非用户删除的 pending/priority 任务，则启动执行器。
+   *
+   * @returns 是否启动了执行器
+   */
+  public resumePendingTasks(): boolean {
+    if (this.isShutDown || this.isRunning) {
+      return false;
+    }
+
+    this.mergeStoredDeletedFixedTasks();
+    const hasRunnableTask = this.getAllTasks().some(
+      (task) =>
+        (task.status === TaskStatus.PRIORITY ||
+          task.status === TaskStatus.PENDING) &&
+        !this.isTaskDeletedByUser(task),
+    );
+    if (!hasRunnableTask) {
+      return false;
+    }
+
+    logTaskQueue("发现待处理任务，恢复队列执行器");
+    this.start();
+    return true;
   }
 
   // ==================== 任务执行 ====================
@@ -2517,7 +2598,11 @@ export class TaskQueueManager {
    * 并行执行 batchSize 个任务，所有任务完成后再进入下一个间隔周期
    */
   private async executeNextBatch(): Promise<void> {
-    if (this.isBatchRunning || this.activeEnqueueBatches > 0) {
+    if (
+      this.isShutDown ||
+      this.isBatchRunning ||
+      this.activeEnqueueBatches > 0
+    ) {
       return;
     }
 
@@ -2600,6 +2685,7 @@ export class TaskQueueManager {
    * @returns 是否为快速失败（无 PDF 附件），用于批次配额判断
    */
   private async executeTask(taskId: string): Promise<boolean> {
+    if (this.isShutDown) return false;
     const task = this.tasks.get(taskId);
     if (!task) {
       return false;
@@ -3423,6 +3509,7 @@ export class TaskQueueManager {
    * 保存任务队列到 localStorage
    */
   private async saveToStorage(): Promise<void> {
+    if (this.isShutDown) return;
     try {
       const savedAt = new Date().toISOString();
       this.mergeStoredDeletedFixedTasks();
@@ -3449,11 +3536,10 @@ export class TaskQueueManager {
    * 从配置加载设置
    */
   private loadSettings(): void {
-    const rawBatchSize = parseInt(getPref("batchSize") as string) || 1;
-    this.batchSize = Math.max(1, rawBatchSize);
+    this.batchSize = parsePositiveIntPref(getPref("batchSize"), 1);
     this.maxConcurrency = Math.max(1, this.batchSize);
     this.executionInterval =
-      (parseInt(getPref("batchInterval") as string) || 60) * 1000;
+      parsePositiveIntPref(getPref("batchInterval"), 60) * 1000;
   }
 
   // ==================== 今日统计 ====================

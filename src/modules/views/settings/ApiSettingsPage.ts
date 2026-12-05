@@ -21,6 +21,7 @@ import type { LLMModelInfo, LLMOptions } from "../../llmproviders/types";
 import { ApiKeyManager, type ProviderId } from "../../apiKeyManager";
 import { LLMEndpointManager } from "../../llmEndpointManager";
 import { pickFolder } from "../../folderPicker";
+import { TaskQueueManager } from "../../taskQueue";
 import {
   getMineruCustomApiFormat,
   isCustomMineruServer,
@@ -32,7 +33,10 @@ import {
 export class ApiSettingsPage {
   private container: HTMLElement;
   private endpointPreviewUpdaters: Array<() => void> = [];
-  private autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingSave: {
+    form: HTMLElement;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -1156,7 +1160,7 @@ export class ApiSettingsPage {
         );
         if (selected) {
           mineruExternalPathInput.value = selected;
-          this.scheduleAutoSave();
+          this.scheduleAutoSave(form);
         }
       } catch (error) {
         ztoolkit.log(
@@ -1320,7 +1324,8 @@ export class ApiSettingsPage {
       getString("settings-api-save-button"),
       "#4caf50",
     );
-    saveButton.addEventListener("click", () => this.saveSettings());
+    saveButton.id = "settings-api-save";
+    saveButton.addEventListener("click", () => this.saveSettings(form));
     buttonGroup.appendChild(saveButton);
 
     // 重置按钮
@@ -2696,49 +2701,57 @@ export class ApiSettingsPage {
     return createStyledButton(text, color);
   }
 
-  private bindAutoSave(root: HTMLElement): void {
-    root.addEventListener("input", (event) => {
+  private bindAutoSave(form: HTMLElement): void {
+    const schedule = (event: Event) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest("button")) return;
-      this.scheduleAutoSave();
-    });
-    root.addEventListener("change", (event) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("button")) return;
-      this.scheduleAutoSave();
-    });
+      this.scheduleAutoSave(form);
+    };
+    form.addEventListener("input", schedule);
+    form.addEventListener("change", schedule);
   }
 
-  private scheduleAutoSave(delayMs = 700): void {
-    if (this.autoSaveTimer) {
-      clearTimeout(this.autoSaveTimer);
-    }
-    this.autoSaveTimer = setTimeout(() => {
-      this.autoSaveTimer = null;
-      void this.saveSettings();
-    }, delayMs);
+  private scheduleAutoSave(form: HTMLElement): void {
+    if (!this.container.contains(form)) return;
+    this.cancelPendingSave();
+    this.pendingSave = {
+      form,
+      timer: setTimeout(() => this.flushPendingSave(), 700),
+    };
+  }
+
+  private cancelPendingSave(): void {
+    if (!this.pendingSave) return;
+    clearTimeout(this.pendingSave.timer);
+    this.pendingSave = null;
+  }
+
+  /** Commit edits before the settings view replaces this form. */
+  public flushPendingSave(): void {
+    if (this.pendingSave) this.saveSettings(this.pendingSave.form);
   }
 
   /**
    * 保存设置
    */
-  private async saveSettings(): Promise<void> {
+  private saveSettings(form: HTMLElement = this.container): void {
+    this.cancelPendingSave();
     try {
       const inputValue = (id: string, fallback: string) => {
-        const input = this.container.querySelector(
+        const input = form.querySelector(
           `#setting-${id}`,
         ) as HTMLInputElement | null;
         const value = input?.value?.trim();
         return value || fallback;
       };
       const checkboxValue = (id: string, fallback: boolean) => {
-        const input = this.container.querySelector(
+        const input = form.querySelector(
           `#setting-${id}`,
         ) as HTMLInputElement | null;
         return input ? input.checked : fallback;
       };
       const selectValue = (id: string, fallback: string) => {
-        const select = this.container.querySelector(
+        const select = form.querySelector(
           `#setting-${id}`,
         ) as HTMLElement | null;
         if (select && (select as any).getValue) {
@@ -2767,6 +2780,7 @@ export class ApiSettingsPage {
       setPref("requestTimeout", inputValue("requestTimeout", "300000"));
       setPref("batchSize", inputValue("batchSize", "1"));
       setPref("batchInterval", inputValue("batchInterval", "60"));
+      TaskQueueManager.getInstance().reloadSettings();
       setPref("scanInterval", inputValue("scanInterval", "300"));
       setPref("pdfProcessMode", selectValue("pdfProcessMode", "base64"));
       setPref(
@@ -2821,7 +2835,7 @@ export class ApiSettingsPage {
           ? "pipeline"
           : "vlm",
       );
-      const mineruKeyEl = this.container.querySelector(
+      const mineruKeyEl = form.querySelector(
         "#setting-mineruApiKey",
       ) as HTMLInputElement | null;
       if (mineruKeyEl) {
@@ -3192,6 +3206,7 @@ export class ApiSettingsPage {
       // 调度配置
       setPref("batchSize", values.batchSize);
       setPref("batchInterval", values.batchInterval);
+      TaskQueueManager.getInstance().reloadSettings();
       setPref("scanInterval", values.scanInterval);
       // PDF 处理模式
       setPref("pdfProcessMode", values.pdfProcessMode);
@@ -3455,7 +3470,7 @@ export class ApiSettingsPage {
 
     try {
       // 先保存当前设置,确保测试使用最新配置
-      await this.saveSettings();
+      this.saveSettings();
 
       // 调用 LLMClient 的测试方法
       const result = await LLMClient.testConnection();
@@ -3549,7 +3564,7 @@ export class ApiSettingsPage {
     }
 
     try {
-      await this.saveSettings();
+      this.saveSettings();
       const result = await LLMClient.testConnectionWithKey(apiKey);
 
       progressWindow.changeLine({
@@ -3689,6 +3704,7 @@ export class ApiSettingsPage {
       return;
     }
 
+    this.cancelPendingSave();
     setPref("temperature", "0.7");
     setPref("maxTokens", "81920");
     setPref("topP", "1.0");
@@ -3701,6 +3717,7 @@ export class ApiSettingsPage {
     setPref("autoContinuationRounds" as any, "2" as any);
     setPref("batchSize", "1");
     setPref("batchInterval", "60");
+    TaskQueueManager.getInstance().reloadSettings();
     setPref("scanInterval", "300");
     setPref("pdfProcessMode", "base64");
     setPref("mineruServiceMode", "official");

@@ -93,7 +93,7 @@ import {
  *
  * @returns Promise<void> 异步初始化完成的承诺
  */
-async function onStartup() {
+async function onStartup(isAppStartup = false) {
   // 等待 Zotero 核心服务完全就绪
   // 这确保了插件代码可以安全地访问 Zotero API
   await Promise.all([
@@ -135,6 +135,9 @@ async function onStartup() {
   autoScanManager.start();
 
   AutoNoteExportManager.getInstance().start();
+
+  // 热启用或升级时，上个版本的任务可能仍在收尾。
+  if (isAppStartup) TaskQueueManager.getInstance().resumePendingTasks();
 
   // 标记插件初始化完成
   // 某些功能依赖此标志来判断插件是否已准备好
@@ -1908,7 +1911,7 @@ function onShutdown(): void {
   AgentService.shutdown();
   AutoScanManager.getInstance().stop();
   AutoNoteExportManager.getInstance().stop();
-  TaskQueueManager.getInstance().stop();
+  TaskQueueManager.getInstance().shutdown();
   MainWindow.getInstance().close();
 
   // 注销文献库 AI 精读状态列和相关监听

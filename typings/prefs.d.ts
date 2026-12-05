@@ -96,6 +96,7 @@ declare namespace _ZoteroTypes {
       "openTaskPanelOnSummon": boolean;
       "enableTableFeature": boolean;
       "tableTemplate": string;
+      "tableReviewPrompt": string;
       "tableTemplateVersion": number;
       "contextMenuCollapsed": boolean;
       "contextMenuItemVisibility": string;

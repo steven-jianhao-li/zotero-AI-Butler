@@ -140,6 +140,7 @@ export class SettingsView extends BaseView {
    */
   private renderSettings(category: SettingCategory): void {
     if (!this.settingsContainer) return;
+    this.pages.get("api")?.flushPendingSave();
 
     // 清空内容
     this.settingsContainer.innerHTML = "";
@@ -227,6 +228,7 @@ export class SettingsView extends BaseView {
    * @protected
    */
   protected onDestroy(): void {
+    this.pages.get("api")?.flushPendingSave();
     this.pages.clear();
     this.scaffold = null;
     this.settingsContainer = null;

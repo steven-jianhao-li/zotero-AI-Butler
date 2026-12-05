@@ -30,7 +30,7 @@ function run(code, imports, globals = {}) {
   return module.exports;
 }
 
-function sidebarFixture(prefs) {
+function sidebarFixture(prefs, globals = {}) {
   const store = { ...prefs };
   const prefsModule = {
     getPref: (key) => store[key],
@@ -50,15 +50,30 @@ export {
   applySidebarTabOverflow,
   reorderSidebarTabBar,
   renderedSidebarTabs,
-  getSidebarTabVisibilityKey,
+  sidebarSectionRefreshers,
   getSidebarTabOrderKey,
 };
 export function setRenderContext(body, item) {
   sidebarRenderContext = { body, item, itemId: item.id, handleOpenAIChat: async () => {} };
+}
+// Records the body as built with the current module visibility, as a render does.
+export function markRendered(body) {
+  sidebarVisibilityKeys.set(
+    body,
+    getSidebarTabVisibilityKey(getSidebarModuleVisibility()),
+  );
 }`,
     ),
-    { "./uiCustomization": ui, "../utils/prefs": prefsModule },
-    { Zotero: { Items: { getAsync: async () => null } } },
+    {
+      "./uiCustomization": ui,
+      "../utils/prefs": prefsModule,
+      "../utils/locale": { getString: (key) => key, getLocaleID: (key) => key },
+      "../compatibility/host": { isLegacyHost: () => false },
+      "../../package.json": {
+        config: { addonID: "ai-butler@test", addonRef: "aibutler" },
+      },
+    },
+    { Zotero: { Items: { getAsync: async () => null } }, ...globals },
   );
   return { sidebar, ui, store };
 }
@@ -225,7 +240,7 @@ test("overflow collapses the trailing tabs and keeps the active one", () => {
 
 function renderedBarFixture(prefs = { sidebarModuleVisibility: visibility() }) {
   const fixture = sidebarFixture(prefs);
-  const { sidebar, ui } = fixture;
+  const { sidebar } = fixture;
   const tabs = sidebar.getAvailableSidebarTabs();
   const bar = tabBarFixture(tabs, "deepRead", 10);
   // A rebuild clears innerHTML before it looks for the document.
@@ -238,11 +253,9 @@ function renderedBarFixture(prefs = { sidebarModuleVisibility: visibility() }) {
     querySelector: () => null,
   };
   sidebar.setRenderContext(body, { id: 1, isRegularItem: () => true });
+  sidebar.markRendered(body);
   let reorders = 0;
   sidebar.renderedSidebarTabs.set(body, {
-    visibilityKey: sidebar.getSidebarTabVisibilityKey(
-      ui.getSidebarModuleVisibility(),
-    ),
     orderKey: sidebar.getSidebarTabOrderKey(tabs),
     reorder: (next) => {
       reorders += 1;
@@ -408,4 +421,87 @@ test("every pref the UI settings page saves, except the order, can trigger a reb
     [...saved].filter((key) => !rebuildPrefs.has(key)),
     [],
   );
+});
+
+function registeredSection() {
+  let hooks;
+  const fixture = sidebarFixture(
+    { sidebarModuleVisibility: visibility() },
+    {
+      Zotero: {
+        Items: { getAsync: async () => null },
+        ItemPaneManager: {
+          registerSection: (options) => {
+            hooks = options;
+          },
+        },
+      },
+    },
+  );
+  fixture.sidebar.registerItemPaneSection(async () => {});
+  const open = () => {
+    const body = { isConnected: true, contains: () => false };
+    let refreshes = 0;
+    hooks.onInit({
+      body,
+      refresh: async () => {
+        refreshes += 1;
+      },
+    });
+    fixture.sidebar.markRendered(body);
+    return { body, refreshes: () => refreshes };
+  };
+  return { ...fixture, hooks, open };
+}
+
+test("a visibility change asks Zotero to rebuild the other open sidebars", async () => {
+  const { sidebar, ui, open } = registeredSection();
+  const current = open();
+  const library = open();
+  const backgroundReader = open();
+  sidebar.setRenderContext(current.body, {
+    id: 1,
+    isRegularItem: () => true,
+  });
+
+  ui.setSidebarModuleVisibility(JSON.parse(visibility({ mindmap: false })));
+  // The background reader was already rebuilt (e.g. it was shown meanwhile).
+  sidebar.markRendered(backgroundReader.body);
+  await sidebar.applySidebarSettingsChange({ rebuild: true });
+
+  assert.equal(library.refreshes(), 1);
+  assert.equal(backgroundReader.refreshes(), 0);
+  // The current sidebar is rebuilt directly, not through Zotero's cached render.
+  assert.equal(current.refreshes(), 0);
+});
+
+test("an order-only change does not rebuild the other open sidebars", async () => {
+  const { sidebar, ui, open } = registeredSection();
+  const current = open();
+  const background = open();
+  sidebar.setRenderContext(current.body, {
+    id: 1,
+    isRegularItem: () => true,
+  });
+  ui.setSidebarModuleOrder([
+    "mindmap",
+    "actionButtons",
+    "note",
+    "deepRead",
+    "table",
+    "imageSummary",
+    "quickChat",
+  ]);
+  await sidebar.applySidebarSettingsChange({ rebuild: false });
+  assert.equal(background.refreshes(), 0);
+});
+
+test("a destroyed sidebar is no longer refreshed", async () => {
+  const { sidebar, ui, hooks, open } = registeredSection();
+  const closed = open();
+  hooks.onDestroy({ body: closed.body });
+  assert.equal(sidebar.sidebarSectionRefreshers.size, 0);
+  ui.setSidebarModuleVisibility(JSON.parse(visibility({ mindmap: false })));
+  await sidebar.applySidebarSettingsChange({ rebuild: true });
+  assert.equal(closed.refreshes(), 0);
 });

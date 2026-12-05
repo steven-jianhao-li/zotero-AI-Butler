@@ -278,7 +278,6 @@ type SidebarTabDefinition = {
 };
 
 type RenderedSidebarTabs = {
-  visibilityKey: string;
   orderKey: string;
   reorder: (tabs: SidebarTabDefinition[]) => void;
 };
@@ -286,6 +285,10 @@ type RenderedSidebarTabs = {
 // Live tab bars (item pane and every open reader), so order-only changes can
 // be applied in place without rebuilding panels or dropping chat drafts.
 const renderedSidebarTabs = new Map<HTMLElement, RenderedSidebarTabs>();
+// Module visibility each sidebar was last built with.
+const sidebarVisibilityKeys = new WeakMap<HTMLElement, string>();
+// Zotero's per-section refresh hooks from onInit, one per open item pane.
+const sidebarSectionRefreshers = new Map<HTMLElement, () => Promise<unknown>>();
 
 const SIDEBAR_TAB_DEFINITIONS: SidebarTabDefinition[] = [
   {
@@ -851,10 +854,16 @@ export function registerItemPaneSection(
         tooltiptext: getString("aibutler-itempane-ai-section-sidenav"),
         icon: rootURI + "icons/icon24.png",
       },
+      onInit: ({ body, refresh }: any) => {
+        if (typeof refresh === "function") {
+          sidebarSectionRefreshers.set(body, refresh);
+        }
+      },
       onRender: ({ body, item, editable, tabType }: any) => {
         renderItemPaneSection(body, item, handleOpenAIChat);
       },
       onDestroy: ({ body }: { body: HTMLElement }) => {
+        sidebarSectionRefreshers.delete(body);
         cleanupSidebarWorkspace(body);
       },
     });
@@ -870,12 +879,14 @@ export function registerItemPaneSection(
  *
  * 模块顺序总是原地重排，不重建面板。只有设置页判断这次保存改了
  * 顺序以外的设置（`rebuild`）时，才重建当前侧边栏；只改顺序或没有
- * 变化时，当前标签和未发送的对话草稿都会保留。
+ * 变化时，当前标签和未发送的对话草稿都会保留。其他打开着的侧边栏
+ * 如果是按旧的模块显示设置渲染的，交给 Zotero 在显示时重建。
  */
 export async function applySidebarSettingsChange(options: {
   rebuild: boolean;
 }): Promise<void> {
   reorderRenderedSidebarTabs();
+  refreshStaleSidebarSections(sidebarRenderContext?.body);
   if (options.rebuild) {
     await refreshCurrentItemPaneSection({ force: true });
   }
@@ -1062,6 +1073,7 @@ function renderItemPaneSection(
   }
 
   const visibility = getSidebarModuleVisibility();
+  sidebarVisibilityKeys.set(body, getSidebarTabVisibilityKey(visibility));
   const tabs = getAvailableSidebarTabs(visibility);
   if (tabs.length === 0) {
     const hint = doc.createElement("div");
@@ -1247,7 +1259,6 @@ function renderItemPaneSection(
   activateTab(activeTab);
 
   renderedSidebarTabs.set(body, {
-    visibilityKey: getSidebarTabVisibilityKey(visibility),
     orderKey: getSidebarTabOrderKey(tabs),
     reorder: (nextTabs) =>
       reorderSidebarTabBar(
@@ -1428,6 +1439,7 @@ function canElementScrollVertically(
 
 function cleanupSidebarWorkspace(body: HTMLElement): void {
   renderedSidebarTabs.delete(body);
+  sidebarVisibilityKeys.delete(body);
   for (const operation of [activeQuickChatRequest, quickChatPdfLoad]) {
     if (operation && body.contains(operation.owner)) {
       operation.controller.abort(
@@ -1844,10 +1856,30 @@ function reorderRenderedSidebarTabs(): void {
       renderedSidebarTabs.delete(body);
       continue;
     }
-    if (rendered.visibilityKey !== visibilityKey) continue;
+    if (sidebarVisibilityKeys.get(body) !== visibilityKey) continue;
     if (rendered.orderKey === orderKey) continue;
     rendered.reorder(tabs);
     rendered.orderKey = orderKey;
+  }
+}
+
+/**
+ * Asks Zotero to rebuild the other open sidebars (library pane and background
+ * reader tabs) that were built with an older module visibility. Zotero defers
+ * the render of a non-selected tab until it is shown again.
+ */
+function refreshStaleSidebarSections(current?: HTMLElement): void {
+  if (sidebarSectionRefreshers.size === 0) return;
+  const visibilityKey = getSidebarTabVisibilityKey(
+    getSidebarModuleVisibility(),
+  );
+  for (const [body, refresh] of sidebarSectionRefreshers) {
+    if (body === current) continue;
+    const renderedKey = sidebarVisibilityKeys.get(body);
+    if (renderedKey === undefined || renderedKey === visibilityKey) continue;
+    refresh().catch((error: unknown) => {
+      ztoolkit.log("[AI-Butler] 刷新其他侧边栏失败:", error);
+    });
   }
 }
 

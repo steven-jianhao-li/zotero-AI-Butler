@@ -384,6 +384,33 @@ async function runProbe() {
       );
     }, "dashboard settings");
     assert(true, "settings");
+    var settingsDoc = dashboard.document;
+    function editBatch(size, interval) {
+      settingsDoc.getElementById("settings-nav-api").click();
+      var sizeInput = settingsDoc.getElementById("setting-batchSize");
+      var intervalInput = settingsDoc.getElementById("setting-batchInterval");
+      sizeInput.value = size;
+      intervalInput.value = interval;
+      intervalInput.dispatchEvent(
+        new dashboard.Event("input", { bubbles: true }),
+      );
+    }
+    function savedBatch(size, interval) {
+      return (
+        host.Prefs.get("extensions.zotero.aiButler.batchSize", true) === size &&
+        host.Prefs.get("extensions.zotero.aiButler.batchInterval", true) ===
+          interval
+      );
+    }
+    editBatch("4", "3");
+    settingsDoc.getElementById("settings-api-save").click();
+    settingsDoc.getElementById("settings-nav-data").click();
+    await host.Promise.delay(900);
+    assert(savedBatch("4", "3"), "queueSettingsSurviveNavigationAfterSave");
+    editBatch("2", "5");
+    settingsDoc.getElementById("settings-nav-data").click();
+    assert(savedBatch("2", "5"), "queueSettingsFlushOnNavigation");
+
     if (!legacy) {
       var chromeFlags = dashboard.docShell.treeOwner
         .QueryInterface(Components.interfaces.nsIInterfaceRequestor)

@@ -1,5 +1,7 @@
 import { expect } from "chai";
 import { config } from "../package.json";
+import { LiteratureReviewService } from "../src/modules/literatureReviewService";
+import LLMService from "../src/modules/llmService";
 import {
   TaskQueueManager,
   TaskStatus,
@@ -200,6 +202,66 @@ describe("TaskQueue settings reload and startup resume (#467)", function () {
     expect(starts).to.equal(1);
     expect(batches).to.equal(0);
     expect(manager.isRunning).to.equal(true);
+  });
+
+  it("restores each review's original prompt and falls back for legacy snapshots", async function () {
+    const Queue = TaskQueueManager as unknown as new () => TaskQueueManager;
+    const queueKey = "extensions.zotero.aibutler.taskQueue";
+    const promptKey = `${config.prefsPrefix}.tableReviewPrompt`;
+    const attachment = { id: 42 } as Zotero.Item;
+    const collection = (id: number) => ({ id }) as Zotero.Collection;
+    Object.assign(Zotero, {
+      Items: { getAsync: async () => attachment },
+      Collections: { get: collection },
+    });
+    const original = new Queue();
+    // Leave the two enqueued reviews in storage as if Zotero had exited.
+    Object.assign(original, { executeReviewTask: async () => {} });
+    await original.addReviewTask(collection(1), [attachment], "A", "prompt A");
+    prefs.set(promptKey, "prompt B");
+    await original.addReviewTask(collection(2), [attachment], "B");
+
+    const snapshot = JSON.parse(String(prefs.get(queueKey)));
+    snapshot.tasks.push({
+      ...snapshot.tasks[0],
+      id: "review-task-3",
+      collectionId: 3,
+      itemId: 3,
+      reviewPrompt: undefined,
+      status: TaskStatus.PROCESSING,
+    });
+    prefs.set(queueKey, JSON.stringify(snapshot));
+    prefs.set(promptKey, "current prompt");
+    prefs.set(batchSizePref, "3");
+    const restored = new Queue();
+    const completed = new Set<string>();
+    const done = new Promise<void>((resolve) =>
+      restored.onComplete((id) => {
+        completed.add(id);
+        if (completed.size === 3) resolve();
+      }),
+    );
+    const received: string[] = [];
+    const fillTables = LiteratureReviewService.fillTablesInParallel;
+    const generate = LLMService.generate;
+    try {
+      LiteratureReviewService.fillTablesInParallel = async () => new Map();
+      LLMService.generate = async (request) => {
+        received.push(request.prompt.split("\n")[0]);
+        throw new Error("Stop after capturing the review prompt");
+      };
+      expect(restored.resumePendingTasks()).to.equal(true);
+      await done;
+      expect(received).to.have.members([
+        "prompt A",
+        "prompt B",
+        "current prompt",
+      ]);
+    } finally {
+      restored.stop();
+      LLMService.generate = generate;
+      LiteratureReviewService.fillTablesInParallel = fillTables;
+    }
   });
 
   it("does not start the executor when only completed tasks exist", function () {

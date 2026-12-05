@@ -152,10 +152,7 @@ export class LiteratureReviewService {
     );
 
     const reviewPrompt =
-      prompt ||
-      getConfiguredTableReviewPrompt(
-        getPref("tableReviewPrompt" as any) as string,
-      );
+      prompt || getConfiguredTableReviewPrompt(getPref("tableReviewPrompt"));
     const fullPrompt = `${reviewPrompt}\n\n以下是各文献的结构化信息表格：\n\n${aggregated}`;
 
     const reviewResponse = await LLMService.generate({

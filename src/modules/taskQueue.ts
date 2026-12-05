@@ -28,6 +28,7 @@ import { LLMIncompleteError } from "./llmproviders/shared/completion";
 
 import { getString } from "../utils/locale";
 import { getPref } from "../utils/prefs";
+import { getConfiguredTableReviewPrompt } from "../utils/prompts";
 import { NoteGenerator } from "./noteGenerator";
 import { ContentExtractor } from "./contentExtractor";
 import { PDFExtractor, PDFTextExtractionError } from "./pdfExtractor";
@@ -281,6 +282,7 @@ export interface TaskItem {
   collectionId?: number;
   pdfAttachmentIds?: number[];
   reviewName?: string;
+  reviewPrompt?: string;
   tableTemplate?: string;
   /** 针对性提问任务参数 */
   targetedPrompt?: string;
@@ -1696,6 +1698,8 @@ export class TaskQueueManager {
       collectionId: collection.id,
       pdfAttachmentIds: pdfAttachments.map((p) => p.id),
       reviewName,
+      reviewPrompt:
+        prompt || getConfiguredTableReviewPrompt(getPref("tableReviewPrompt")),
       tableTemplate,
     };
 
@@ -1705,7 +1709,7 @@ export class TaskQueueManager {
     logTaskQueue(`添加综述任务: ${task.title} (${taskId})`);
 
     // 立即执行
-    this.executeReviewTask(taskId, prompt).catch((e) => {
+    this.executeReviewTask(taskId).catch((e) => {
       logTaskQueue(`综述任务执行失败: ${e}`);
     });
 
@@ -1715,10 +1719,7 @@ export class TaskQueueManager {
   /**
    * 执行综述任务
    */
-  private async executeReviewTask(
-    taskId: string,
-    prompt?: string,
-  ): Promise<void> {
+  private async executeReviewTask(taskId: string): Promise<void> {
     const task = this.tasks.get(taskId);
     if (!task || task.taskType !== "review") return;
 
@@ -1774,7 +1775,7 @@ export class TaskQueueManager {
         collection,
         pdfAttachments,
         reviewName,
-        prompt || "",
+        task.reviewPrompt || "",
         task.tableTemplate || "",
         (message: string, progress: number) => {
           task.progress = progress;

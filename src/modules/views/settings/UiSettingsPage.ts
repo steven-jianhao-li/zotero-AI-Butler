@@ -36,6 +36,54 @@ import {
   createNotice,
 } from "../ui/components";
 
+// Prefs saved by this page, except the sidebar module order. If any of them
+// changes, open sidebars are rebuilt as before. The order alone is applied in
+// place, so an unchanged or order-only save keeps the current tab and drafts.
+const SIDEBAR_REBUILD_PREFS = [
+  "autoScroll",
+  "autoScan",
+  "autoScanSummaryEnabled",
+  "autoScanDeepReadEnabled",
+  "saveChatHistory",
+  "openTaskPanelOnSummon",
+  "enableTableFeature",
+  "noteStrategy",
+  "tableStrategy",
+  "markdownTheme",
+  "contextMenuItemVisibility",
+  "contextMenuItemOrder",
+  "contextMenuCollapsed",
+  "sidebarModuleVisibility",
+] as const;
+
+const DEFAULT_TABLE_STRATEGY = "skip";
+const DEFAULT_MARKDOWN_THEME = "github";
+
+// Compare the values the plugin actually uses, so the first save is not a
+// change by itself: JSON prefs are rewritten in normalized form (e.g. with
+// newer menu items), and unset prefs are written with their fallback.
+const EFFECTIVE_PREF_READERS: Partial<
+  Record<(typeof SIDEBAR_REBUILD_PREFS)[number], () => unknown>
+> = {
+  tableStrategy: () =>
+    (getPref("tableStrategy" as any) as string) || DEFAULT_TABLE_STRATEGY,
+  markdownTheme: () =>
+    (getPref("markdownTheme" as any) as string) || DEFAULT_MARKDOWN_THEME,
+  contextMenuItemVisibility: getContextMenuItemVisibility,
+  contextMenuItemOrder: getContextMenuItemOrder,
+  contextMenuCollapsed: isContextMenuCollapsed,
+  sidebarModuleVisibility: getSidebarModuleVisibility,
+};
+
+function readSidebarRebuildPrefs(): string {
+  return JSON.stringify(
+    SIDEBAR_REBUILD_PREFS.map((key) => {
+      const read = EFFECTIVE_PREF_READERS[key];
+      return read ? read() : getPref(key as any);
+    }),
+  );
+}
+
 export class UiSettingsPage {
   private container: HTMLElement;
   private readonly document: Document;
@@ -185,7 +233,7 @@ export class UiSettingsPage {
 
     // 表格管理策略
     const tablePolicy = (
-      (getPref("tableStrategy" as any) as string) || "skip"
+      (getPref("tableStrategy" as any) as string) || DEFAULT_TABLE_STRATEGY
     ).toString();
     const tablePolicySelect = createSelect(
       "tablePolicy",
@@ -208,7 +256,7 @@ export class UiSettingsPage {
 
     // Markdown 笔记样式主题
     const currentTheme = (
-      (getPref("markdownTheme" as any) as string) || "github"
+      (getPref("markdownTheme" as any) as string) || DEFAULT_MARKDOWN_THEME
     ).toString();
     const themeSelect = createSelect(
       "markdownTheme",
@@ -297,6 +345,7 @@ export class UiSettingsPage {
         ? (themeSelect as any).getValue()
         : currentTheme;
 
+      const prefsBefore = readSidebarRebuildPrefs();
       setPref("autoScroll", !!autoVal as any);
       setPref("autoScan", !!autoScanVal as any);
       setPref("autoScanSummaryEnabled" as any, !!autoScanSummaryVal as any);
@@ -322,7 +371,9 @@ export class UiSettingsPage {
       themeManager.clearCache();
 
       AutoScanManager.getInstance().reload();
-      await this.applyLiveUICustomization();
+      await this.applyLiveUICustomization({
+        rebuildSidebar: readSidebarRebuildPrefs() !== prefsBefore,
+      });
 
       if (showNotice) {
         this.showSavedNotice();
@@ -801,11 +852,13 @@ export class UiSettingsPage {
     return button;
   }
 
-  private async applyLiveUICustomization(): Promise<void> {
+  private async applyLiveUICustomization(
+    options: { rebuildSidebar: boolean } = { rebuildSidebar: true },
+  ): Promise<void> {
     try {
-      const { refreshCurrentItemPaneSection } =
+      const { applySidebarSettingsChange } =
         await import("../../ItemPaneSection");
-      await refreshCurrentItemPaneSection({ force: true });
+      await applySidebarSettingsChange({ rebuild: options.rebuildSidebar });
     } catch (error) {
       ztoolkit.log("[AI-Butler] 刷新侧边栏个性化设置失败:", error);
     }

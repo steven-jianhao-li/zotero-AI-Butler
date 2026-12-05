@@ -278,6 +278,50 @@ describe("TaskQueue settings reload and startup resume (#467)", function () {
     expect(manager.isRunning).to.equal(false);
   });
 
+  it("aborts in-flight work on unload and preserves the successor's snapshot", async function () {
+    const queueKey = "extensions.zotero.aibutler.taskQueue";
+    const pending = task(1, TaskStatus.PENDING);
+    prefs.set(queueKey, JSON.stringify({ tasks: [pending] }));
+    let entered!: () => void;
+    const lookupStarted = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let finishLookup!: () => void;
+    const lookup = new Promise<false>((resolve) => {
+      finishLookup = () => resolve(false);
+    });
+    Object.assign(Zotero, {
+      Items: {
+        getAsync: () => {
+          entered();
+          return lookup;
+        },
+      },
+    });
+
+    const Queue = TaskQueueManager as unknown as new () => TaskQueueManager;
+    const manager = new Queue();
+    const internals = manager as unknown as {
+      executeTask(id: string): Promise<boolean>;
+      taskAbortControllers: Map<string, AbortController>;
+    };
+    const running = internals.executeTask(pending.id);
+    await lookupStarted;
+    const signal = internals.taskAbortControllers.get(pending.id)!.signal;
+    manager.shutdown();
+    expect(signal.aborted).to.equal(true);
+    const nextSnapshot = JSON.stringify({
+      tasks: [task(2, TaskStatus.PENDING)],
+    });
+    prefs.set(queueKey, nextSnapshot);
+    finishLookup();
+    await running;
+
+    expect(prefs.get(queueKey)).to.equal(nextSnapshot);
+    manager.start();
+    expect(intervalCalls).to.be.empty;
+  });
+
   it("ignores pending tasks that the user deleted", function () {
     const manager = createQueueFixture();
     let starts = 0;

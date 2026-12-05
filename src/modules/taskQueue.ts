@@ -444,6 +444,7 @@ export class TaskQueueManager {
 
   /** 是否正在运行 */
   private isRunning: boolean = false;
+  private isShutDown = false;
 
   /**
    * 私有构造函数(单例模式)
@@ -1301,7 +1302,7 @@ export class TaskQueueManager {
           this.start();
         }
         if (priority) {
-          this.executeMindmapTask(taskId).catch((e) => {
+          this.executeTask(taskId).catch((e) => {
             logTaskQueue(`思维导图任务执行失败: ${e}`);
           });
         }
@@ -1333,7 +1334,7 @@ export class TaskQueueManager {
     }
 
     if (priority) {
-      this.executeMindmapTask(taskId).catch((e) => {
+      this.executeTask(taskId).catch((e) => {
         logTaskQueue(`思维导图任务执行失败: ${e}`);
       });
     }
@@ -1709,7 +1710,7 @@ export class TaskQueueManager {
     logTaskQueue(`添加综述任务: ${task.title} (${taskId})`);
 
     // 立即执行
-    this.executeReviewTask(taskId).catch((e) => {
+    this.executeTask(taskId).catch((e) => {
       logTaskQueue(`综述任务执行失败: ${e}`);
     });
 
@@ -1876,7 +1877,7 @@ export class TaskQueueManager {
     logTaskQueue(`添加针对性提问任务: ${task.title} (${taskId})`);
 
     // 立即执行
-    this.executeTargetedQuestionTask(taskId).catch((e) => {
+    this.executeTask(taskId).catch((e) => {
       logTaskQueue(`针对性提问任务执行失败: ${e}`);
     });
 
@@ -2477,6 +2478,7 @@ export class TaskQueueManager {
    * 启动队列执行器
    */
   public start(): void {
+    if (this.isShutDown) return;
     if (this.isRunning) {
       logTaskQueue("队列执行器已在运行");
       return;
@@ -2509,6 +2511,15 @@ export class TaskQueueManager {
     }
 
     logTaskQueue("停止队列执行器");
+  }
+
+  /** Stop dispatch and keep late completions from overwriting the next instance's snapshot. */
+  public shutdown(): void {
+    this.isShutDown = true;
+    this.stop();
+    for (const controller of this.taskAbortControllers.values()) {
+      controller.abort();
+    }
   }
 
   /**
@@ -2559,7 +2570,7 @@ export class TaskQueueManager {
    * @returns 是否启动了执行器
    */
   public resumePendingTasks(): boolean {
-    if (this.isRunning) {
+    if (this.isShutDown || this.isRunning) {
       return false;
     }
 
@@ -2587,7 +2598,11 @@ export class TaskQueueManager {
    * 并行执行 batchSize 个任务，所有任务完成后再进入下一个间隔周期
    */
   private async executeNextBatch(): Promise<void> {
-    if (this.isBatchRunning || this.activeEnqueueBatches > 0) {
+    if (
+      this.isShutDown ||
+      this.isBatchRunning ||
+      this.activeEnqueueBatches > 0
+    ) {
       return;
     }
 
@@ -2670,6 +2685,7 @@ export class TaskQueueManager {
    * @returns 是否为快速失败（无 PDF 附件），用于批次配额判断
    */
   private async executeTask(taskId: string): Promise<boolean> {
+    if (this.isShutDown) return false;
     const task = this.tasks.get(taskId);
     if (!task) {
       return false;
@@ -3493,6 +3509,7 @@ export class TaskQueueManager {
    * 保存任务队列到 localStorage
    */
   private async saveToStorage(): Promise<void> {
+    if (this.isShutDown) return;
     try {
       const savedAt = new Date().toISOString();
       this.mergeStoredDeletedFixedTasks();

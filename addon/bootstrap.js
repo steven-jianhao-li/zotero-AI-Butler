@@ -154,7 +154,7 @@ async function startup(data, reason) {
     }
     if (legacy) loadPluginScript(scriptRoot + "compatibility.js");
     loadPluginScript(scriptRoot + "__addonRef__.js");
-    await Zotero.__addonInstance__.hooks.onStartup();
+    await Zotero.__addonInstance__.hooks.onStartup(reason === APP_STARTUP);
 
     if (legacy) {
       legacyWindowListener = {

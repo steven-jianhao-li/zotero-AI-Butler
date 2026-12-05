@@ -393,10 +393,25 @@ function bootstrapHost() {
       },
       interfaces: {},
     },
+    APP_STARTUP: 1,
     APP_SHUTDOWN: 2,
   });
   return { context, calls, host, window, services, observers, listeners };
 }
+
+test("only application startup requests queue recovery", async () => {
+  const { context, host } = bootstrapHost();
+  host.__addonInstance__ = host.AIButler;
+  const recovery = [];
+  host.AIButler.hooks.onStartup = (isAppStartup) => recovery.push(isAppStartup);
+  vm.runInContext(await read("addon/bootstrap.js"), context);
+  // APP_STARTUP, ADDON_ENABLE and ADDON_UPGRADE on the same host.
+  for (const reason of [context.APP_STARTUP, 3, 7]) {
+    await context.startup({ id: "test", rootURI: "file:///addon/" }, reason);
+    await context.shutdown({}, 4);
+  }
+  assert.deepEqual(recovery, [true, false, false]);
+});
 
 test("one XPI contains both host manifests without lowering modern support", () => {
   const zip = new AdmZip(

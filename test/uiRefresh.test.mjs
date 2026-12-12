@@ -276,12 +276,12 @@ test("tag-wide status updates redraw rows without rebuilding columns", async () 
 function sidebarFixture(editing, chatting = false) {
   const sidebar = loadSource(
     "modules/ItemPaneSection.ts",
-    {},
+    { "./uiCustomization": { getSidebarModuleVisibility: () => ({}) } },
     {},
     `
 export { renderItemPaneSection };
 export function setFixture(body, item) {
-  sidebarRenderContext = { body, item, itemId: item.id, handleOpenAIChat: async () => {} };
+  sidebarContexts.set(body, { body, item, itemId: item.id, visibilityKey: "{}", handleOpenAIChat: async () => {} });
   if (${editing}) sidebarNoteEdits.set(body.editor, { itemId: item.id });
   currentChatState.itemId = item.id;
   currentChatState.isChatting = ${chatting};

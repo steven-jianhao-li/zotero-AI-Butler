@@ -51,17 +51,18 @@ export {
   reorderSidebarTabBar,
   renderedSidebarTabs,
   sidebarSectionRefreshers,
+  getSelectedSidebarContext,
+  scheduleSidebarRefresh,
   getSidebarTabOrderKey,
 };
 export function setRenderContext(body, item) {
-  sidebarRenderContext = { body, item, itemId: item.id, handleOpenAIChat: async () => {} };
+  sidebarContexts.set(body, { body, item, itemId: item.id,
+    visibilityKey: getSidebarTabVisibilityKey(getSidebarModuleVisibility()),
+    handleOpenAIChat: async () => {} });
 }
 // Records the body as built with the current module visibility, as a render does.
 export function markRendered(body) {
-  sidebarVisibilityKeys.set(
-    body,
-    getSidebarTabVisibilityKey(getSidebarModuleVisibility()),
-  );
+  sidebarContexts.get(body).visibilityKey = getSidebarTabVisibilityKey(getSidebarModuleVisibility());
 }
 export { cancelSidebarNoteEdit, saveSidebarNoteEdit, updateSidebarNoteEditControls, sidebarNoteEdits };
 export function beginEdit(item, note, editor) {
@@ -484,11 +485,32 @@ test("every pref the UI settings page saves, except the order, can trigger a reb
 
 function registeredSection() {
   let hooks;
+  let observer;
+  const lookups = [];
+  const timers = [];
+  const win = { Zotero_Tabs: { selectedID: "current" } };
   const fixture = sidebarFixture(
     { sidebarModuleVisibility: visibility() },
     {
+      setTimeout: (callback) => timers.push(callback),
       Zotero: {
-        Items: { getAsync: async () => null },
+        Notifier: {
+          registerObserver(value) {
+            assert.equal(observer, undefined);
+            observer = value;
+            return "sidebar";
+          },
+          unregisterObserver(id) {
+            assert.equal(id, "sidebar");
+            observer = undefined;
+          },
+        },
+        Items: {
+          getAsync: async (itemId) => {
+            lookups.push(itemId);
+            return null;
+          },
+        },
         ItemPaneManager: {
           registerSection: (options) => {
             hooks = options;
@@ -498,8 +520,15 @@ function registeredSection() {
     },
   );
   fixture.sidebar.registerItemPaneSection(async () => {});
-  const open = () => {
-    const body = { isConnected: true, contains: () => false };
+  const open = (tabID = "current", id = 1) => {
+    const body = {
+      isConnected: true,
+      contains: () => false,
+      innerHTML: "rendered",
+      querySelector: () => null,
+      closest: () => ({ tabID }),
+      ownerDocument: { defaultView: win },
+    };
     let refreshes = 0;
     hooks.onInit({
       body,
@@ -507,17 +536,31 @@ function registeredSection() {
         refreshes += 1;
       },
     });
-    fixture.sidebar.markRendered(body);
+    fixture.sidebar.setRenderContext(body, { id, isRegularItem: () => true });
     return { body, refreshes: () => refreshes };
   };
-  return { ...fixture, hooks, open };
+  const select = (tabID) => {
+    win.Zotero_Tabs.selectedID = tabID;
+    observer?.notify("select", "tab", [tabID]);
+    for (const timer of timers.splice(0)) timer();
+  };
+  return {
+    ...fixture,
+    hooks,
+    open,
+    select,
+    lookups,
+    observing: () => !!observer,
+  };
 }
 
 test("a visibility change asks Zotero to rebuild the other open sidebars", async () => {
   const { sidebar, ui, open } = registeredSection();
   const current = open();
-  const library = open();
-  const backgroundReader = open();
+  const library = open("zotero-pane");
+  const backgroundReader = open("B", 2);
+  // A rebuild stops when it reaches the (omitted) document.
+  current.body.ownerDocument = null;
   sidebar.setRenderContext(current.body, {
     id: 1,
     isRegularItem: () => true,
@@ -537,7 +580,7 @@ test("a visibility change asks Zotero to rebuild the other open sidebars", async
 test("an order-only change does not rebuild the other open sidebars", async () => {
   const { sidebar, ui, open } = registeredSection();
   const current = open();
-  const background = open();
+  const background = open("B", 2);
   sidebar.setRenderContext(current.body, {
     id: 1,
     isRegularItem: () => true,
@@ -555,11 +598,64 @@ test("an order-only change does not rebuild the other open sidebars", async () =
   assert.equal(background.refreshes(), 0);
 });
 
+test("A → B → A targets cached A and queues B even if B rendered last", async () => {
+  const { sidebar, ui, open, select } = registeredSection();
+  const a = open("A");
+  const b = open("B", 2);
+  select("B");
+  assert.equal(sidebar.getSelectedSidebarContext().body, b.body);
+  select("A");
+  assert.equal(sidebar.getSelectedSidebarContext().body, a.body);
+  ui.setSidebarModuleVisibility(JSON.parse(visibility({ mindmap: false })));
+  // Switch away while the selected item's asynchronous lookup is in flight.
+  const saving = sidebar.applySidebarSettingsChange({ rebuild: true });
+  assert.equal(a.refreshes(), 0);
+  assert.equal(b.refreshes(), 1);
+  sidebar.markRendered(b.body);
+  select("B");
+  await saving;
+  assert.equal(a.body.innerHTML, "rendered");
+  assert.equal(b.refreshes(), 1);
+  select("A");
+  assert.equal(a.refreshes(), 1);
+});
+
+test("a debounced task refresh cannot spill over to a different paper", () => {
+  const { sidebar, open, select, lookups } = registeredSection();
+  open("A", 1);
+  open("B", 2);
+  select("A");
+  sidebar.scheduleSidebarRefresh("summary", 1);
+  select("B");
+  assert.deepEqual(lookups, []);
+});
+
+test("returning to a cached library retries only a still-stale section", async () => {
+  const { sidebar, ui, open, select } = registeredSection();
+  const library = open("zotero-pane");
+  const reader = open("A");
+  select("A");
+  ui.setSidebarModuleVisibility(JSON.parse(visibility({ mindmap: false })));
+  // Zotero recorded the request while the library was hidden but did not
+  // call onRender when its tab was reselected.
+  await sidebar.applySidebarSettingsChange({ rebuild: false });
+  assert.equal(library.refreshes(), 1);
+  sidebar.markRendered(reader.body);
+  select("zotero-pane");
+  assert.equal(library.refreshes(), 2);
+  sidebar.markRendered(library.body);
+  select("A");
+  select("zotero-pane");
+  assert.equal(library.refreshes(), 2);
+  assert.equal(reader.refreshes(), 0);
+});
+
 test("a destroyed sidebar is no longer refreshed", async () => {
-  const { sidebar, ui, hooks, open } = registeredSection();
+  const { sidebar, ui, hooks, open, observing } = registeredSection();
   const closed = open();
   hooks.onDestroy({ body: closed.body });
   assert.equal(sidebar.sidebarSectionRefreshers.size, 0);
+  assert.equal(observing(), false);
   ui.setSidebarModuleVisibility(JSON.parse(visibility({ mindmap: false })));
   await sidebar.applySidebarSettingsChange({ rebuild: true });
   assert.equal(closed.refreshes(), 0);
@@ -568,7 +664,7 @@ test("a destroyed sidebar is no longer refreshed", async () => {
 test("a cached reader keeps its editor even when another paper rendered last", () => {
   const { sidebar, hooks, open } = registeredSection();
   const a = open();
-  const b = open();
+  const b = open("B", 2);
   const item = { id: 1, isRegularItem: () => true };
   const editor = { style: {}, dataset: { aiButlerEditMode: "true" } };
   a.body.contains = (node) => node === editor;

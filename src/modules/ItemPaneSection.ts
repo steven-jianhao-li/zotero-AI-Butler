@@ -72,7 +72,7 @@ import katex from "katex";
 
 // 侧边栏聊天状态类型
 interface ChatState {
-  itemId: number | null;
+  readonly itemId: number;
   threadId: string | null;
   pdfContent: string;
   isBase64: boolean;
@@ -81,6 +81,8 @@ interface ChatState {
   relatedContextSignature: string;
   relatedContextIncludedCount: number;
   conversationHistory: ChatPersistMessage[];
+  // ChatPersist replaces the array on write, including writes by other panels.
+  sourceMessages?: ChatPersistMessage[];
   isChatting: boolean;
   abortController: ChatAbortControllerLike | null;
   savedPairIds: Set<string>; // 已保存的对话对 ID，防止重复保存
@@ -209,21 +211,20 @@ const SIDEBAR_NOTE_OVERFLOW_GUARD_CSS = `
 }
 `;
 
-// 当前聊天状态
-let currentChatState: ChatState = {
-  itemId: null,
-  threadId: null,
-  pdfContent: "",
-  isBase64: false,
-  relatedItems: [],
-  relatedMode: "summary",
-  relatedContextSignature: "",
-  relatedContextIncludedCount: 0,
-  conversationHistory: [],
-  isChatting: false,
-  abortController: null,
-  savedPairIds: new Set(),
-};
+// Cached readers can stay mounted together, even for the same paper.
+const sidebarChats = new WeakMap<
+  HTMLElement,
+  {
+    state: ChatState;
+    sync: () => Promise<void>;
+    dispose: () => void;
+  }
+>();
+// A reader and the library can display the same persisted thread.
+const activeChatTurns = new WeakMap<
+  ChatPersistThread,
+  ChatAbortControllerLike
+>();
 
 type SidebarAutoRefreshTarget =
   "summary" | "deepRead" | "imageSummary" | "mindmap" | "table";
@@ -260,7 +261,6 @@ let pendingSidebarContext: SidebarRenderContext | undefined;
 // The library and multiple readers (even for the same item) share a document.
 const sidebarNoteEdits = new Map<HTMLElement, SidebarNoteEditState>();
 const pendingSidebarRefreshTargets = new Set<SidebarAutoRefreshTarget>();
-const quickChatToggleListeners = new WeakMap<HTMLElement, EventListener>();
 const sidebarNoteEditEventCleanups = new WeakMap<HTMLElement, () => void>();
 const sidebarWorkspaceLayoutCleanups = new WeakMap<HTMLElement, () => void>();
 const sidebarWorkspaceMenuCleanups = new WeakMap<HTMLElement, () => void>();
@@ -1023,35 +1023,20 @@ export async function refreshCurrentItemPaneSection(options?: {
   renderItemPaneSection(body, item, handleOpenAIChat, options?.force ?? true);
 }
 
-/**
- * 渲染条目面板侧边栏内容
- */
-function sidebarHasQuickChat(body: HTMLElement): boolean {
-  return !!body.querySelector("#ai-butler-inline-chat");
+function disposeSidebarChat(body: HTMLElement): void {
+  const chat = sidebarChats.get(body);
+  if (!chat) return;
+  sidebarChats.delete(body);
+  chat.dispose();
 }
 
-function persistActiveQuickChatThread(): void {
-  const { itemId, threadId, conversationHistory } = currentChatState;
-  chatPersist.saveMessages(
+function createQuickChatState(
+  itemId: number,
+  threadId: string | null,
+): ChatState {
+  return {
     itemId,
     threadId,
-    conversationHistory,
-    currentChatState,
-  );
-}
-
-type QuickChatOperation = {
-  owner: HTMLElement;
-  controller: ChatAbortControllerLike;
-};
-let activeQuickChatRequest: QuickChatOperation | null = null;
-let quickChatPdfLoad: (QuickChatOperation & { ready: Promise<void> }) | null =
-  null;
-
-function resetQuickChatState(itemId: number | null): void {
-  currentChatState = {
-    itemId,
-    threadId: null,
     pdfContent: "",
     isBase64: false,
     relatedItems: [],
@@ -1102,6 +1087,7 @@ function renderItemPaneSection(
     return;
   }
   const previous = sidebarContexts.get(body);
+  const chat = sidebarChats.get(body)?.state;
   const sameItem = previous && previous.itemId === item?.id;
   const visibility = getSidebarModuleVisibility();
   const visibilityKey = getSidebarTabVisibilityKey(visibility);
@@ -1115,10 +1101,8 @@ function renderItemPaneSection(
     item?.isRegularItem() &&
     sameItem &&
     body.childNodes.length > 0 &&
-    currentChatState.itemId === item.id &&
-    (currentChatState.isChatting ||
-      sidebarHasQuickChat(body) ||
-      currentChatState.conversationHistory.length > 0 ||
+    (chat?.isChatting ||
+      body.querySelector("#ai-butler-inline-chat") ||
       !!body.querySelector<HTMLTextAreaElement>(
         "#ai-butler-inline-chat textarea",
       )?.value)
@@ -1130,6 +1114,7 @@ function renderItemPaneSection(
   // Inspect this body before removing the old panels. Another reader may
   // have rendered more recently while an editor was deferring the rebuild.
   const { draft, previousTab } = readSidebarInputs(body, item?.id);
+  const threadId = sameItem ? chat?.threadId : null;
   cleanupSidebarWorkspace(body);
   body.innerHTML = "";
   const doc = body.ownerDocument;
@@ -1158,12 +1143,6 @@ function renderItemPaneSection(
 
   // 检查是否有有效的文献条目
   if (!item || !item.isRegularItem()) {
-    if (currentChatState.itemId != null) {
-      currentChatState.abortController?.abort(
-        getString("itempane-quick-chat-abort-item-switched"),
-      );
-      resetQuickChatState(null);
-    }
     const hint = doc.createElement("div");
     hint.className = "ai-butler-sidebar-empty";
     hint.textContent = getString("itempane-ai-no-item");
@@ -1179,14 +1158,6 @@ function renderItemPaneSection(
     handleOpenAIChat,
     visibilityKey,
   });
-
-  // Questions are already persisted before preparation starts.
-  if (currentChatState.itemId !== item.id) {
-    currentChatState.abortController?.abort(
-      getString("itempane-quick-chat-abort-item-switched"),
-    );
-    resetQuickChatState(item.id);
-  }
 
   const tabs = getAvailableSidebarTabs(visibility);
   if (tabs.length === 0) {
@@ -1361,7 +1332,15 @@ function renderItemPaneSection(
     panel.setAttribute("aria-hidden", tab.id === activeTab ? "false" : "true");
     panels.set(tab.id, panel);
     content.appendChild(panel);
-    renderSidebarTabPanel(tab.id, panel, doc, item, handleOpenAIChat);
+    renderSidebarTabPanel(
+      tab.id,
+      panel,
+      doc,
+      item,
+      handleOpenAIChat,
+      body,
+      threadId,
+    );
   }
 
   nav.appendChild(refreshBtn);
@@ -1560,13 +1539,7 @@ function cleanupSidebarWorkspace(body: HTMLElement): void {
   }
   renderedSidebarTabs.delete(body);
   sidebarContexts.delete(body);
-  for (const operation of [activeQuickChatRequest, quickChatPdfLoad]) {
-    if (operation && body.contains(operation.owner)) {
-      operation.controller.abort(
-        getString("itempane-quick-chat-abort-refreshed"),
-      );
-    }
-  }
+  disposeSidebarChat(body);
   const previousLayoutCleanup = sidebarWorkspaceLayoutCleanups.get(body);
   if (previousLayoutCleanup) {
     previousLayoutCleanup();
@@ -1577,15 +1550,6 @@ function cleanupSidebarWorkspace(body: HTMLElement): void {
   if (previousMenuCleanup) {
     previousMenuCleanup();
     sidebarWorkspaceMenuCleanups.delete(body);
-  }
-
-  const previousQuickChatToggleListener = quickChatToggleListeners.get(body);
-  if (previousQuickChatToggleListener) {
-    body.removeEventListener(
-      "ai-butler-toggle-inline-chat",
-      previousQuickChatToggleListener,
-    );
-    quickChatToggleListeners.delete(body);
   }
 }
 
@@ -2013,12 +1977,14 @@ function observeSidebarTabSelection(): void {
         if (event !== "select" || type !== "tab") return;
         setTimeout(() => {
           const current = getSelectedSidebarContext();
+          if (!current) return;
           if (
-            !current ||
             current.visibilityKey ===
-              getSidebarTabVisibilityKey(getSidebarModuleVisibility())
-          )
+            getSidebarTabVisibilityKey(getSidebarModuleVisibility())
+          ) {
+            void sidebarChats.get(current.body)?.sync();
             return;
+          }
           const refresh = sidebarSectionRefreshers.get(current.body);
           if (!refresh || getSidebarEditors(current.body).length) return;
           refresh().catch((error: unknown) => {
@@ -2128,6 +2094,8 @@ function renderSidebarTabPanel(
   doc: Document,
   item: Zotero.Item,
   handleOpenAIChat: (itemId: number) => Promise<void>,
+  owner: HTMLElement,
+  threadId?: string | null,
 ): void {
   switch (tabId) {
     case "summary":
@@ -2138,7 +2106,11 @@ function renderSidebarTabPanel(
         renderFullChatEntry(panel, doc, item, handleOpenAIChat);
       }
       if (isSidebarModuleEnabled("quickChat")) {
-        renderChatArea(panel, doc, item, true, { mode: "page" });
+        renderChatArea(panel, doc, item, true, {
+          mode: "page",
+          owner,
+          threadId,
+        });
       }
       break;
     case "deepRead":
@@ -4428,38 +4400,35 @@ function renderChatArea(
   doc: Document,
   item: Zotero.Item,
   initiallyVisible = false,
-  options: { mode?: "card" | "page" } = {},
+  options: {
+    mode?: "card" | "page";
+    owner?: HTMLElement;
+    threadId?: string | null;
+  } = {},
 ): void {
   const isPageMode = options.mode === "page";
-  const existingChat = body.querySelector("#ai-butler-inline-chat");
-  if (
-    currentChatState.isChatting &&
-    currentChatState.itemId === item.id &&
-    existingChat
-  ) {
-    return;
-  }
-  // Rebuilding the DOM while a reply is in flight is a real abort. A plain
-  // re-render keeps the saved thread instead of clearing it.
-  if (currentChatState.isChatting) {
-    currentChatState.abortController?.abort(
-      getString("itempane-quick-chat-abort-refreshed"),
+  const owner = options.owner ?? body;
+  disposeSidebarChat(owner);
+  const currentChatState = createQuickChatState(
+    item.id,
+    options.threadId ?? null,
+  );
+  let quickChatPdfLoad: {
+    controller: ChatAbortControllerLike;
+    ready: Promise<void>;
+  } | null = null;
+
+  function persistActiveQuickChatThread(): void {
+    const { threadId, conversationHistory } = currentChatState;
+    const saved = chatPersist.saveMessages(
+      item.id,
+      threadId,
+      conversationHistory,
+      currentChatState,
     );
-    currentChatState.isChatting = false;
-    currentChatState.abortController = null;
+    currentChatState.sourceMessages = saved?.messages;
   }
-  if (currentChatState.itemId !== item.id) {
-    currentChatState.itemId = item.id;
-    currentChatState.threadId = null;
-    currentChatState.conversationHistory = [];
-    currentChatState.pdfContent = "";
-    currentChatState.isBase64 = false;
-    currentChatState.relatedItems = [];
-    currentChatState.relatedMode = "summary";
-    currentChatState.relatedContextSignature = "";
-    currentChatState.relatedContextIncludedCount = 0;
-    currentChatState.savedPairIds = new Set();
-  }
+
   void ensureQuickChatKatexCss(doc);
 
   const chatArea = doc.createElement("div");
@@ -4648,10 +4617,11 @@ function renderChatArea(
   `;
 
   let quickChatBindGeneration = 0;
+  const ownsChat = () => sidebarChats.get(owner)?.state === currentChatState;
   const isBoundGeneration = (generation: number) =>
     generation === quickChatBindGeneration &&
     messagesArea.isConnected &&
-    currentChatState.itemId === item.id;
+    ownsChat();
 
   const syncQuickChatThreadControls = (): void => {
     const busy = currentChatState.isChatting;
@@ -4687,7 +4657,10 @@ function renderChatArea(
     );
   };
 
-  const renderPersistedMessages = (messages: ChatPersistMessage[]): void => {
+  const renderPersistedMessages = (
+    messages: ChatPersistMessage[],
+    generating = false,
+  ): void => {
     if (!messagesArea.isConnected || currentChatState.itemId !== item.id) {
       return;
     }
@@ -4705,19 +4678,22 @@ function renderChatArea(
         continue;
       }
       const question = message.displayContent ?? message.content ?? "";
+      let pending = false;
       let answer: ChatPersistMessage | undefined;
       if (index + 1 < list.length && list[index + 1].role === "assistant") {
         answer = list[index + 1];
         answer.pairId ||= `${currentChatState.threadId}_legacy_${index + 1}`;
         index += 2;
       } else {
-        // Earlier #457 files stored only the tagged question on an empty stop.
+        // A tagged question may be in flight in another sidebar. Older
+        // histories also use it for a stop before the first token (#457).
         if (message.pairId) {
+          pending = generating && index === list.length - 1;
           answer = {
             role: "assistant",
             pairId: message.pairId,
             content: "",
-            stopped: true,
+            stopped: !pending,
           };
         }
         index += 1;
@@ -4767,7 +4743,11 @@ function renderChatArea(
           overflow-x: hidden;
           user-select: text;
         `;
-        renderQuickChatAnswer(aiMsgDiv, answer);
+        if (pending) {
+          aiMsgDiv.textContent = getString("itempane-generating-status");
+        } else {
+          renderQuickChatAnswer(aiMsgDiv, answer);
+        }
         pairWrapper.appendChild(aiMsgDiv);
         if (answer.content)
           appendPairActions(pairWrapper, pairId, question, answer);
@@ -4802,8 +4782,8 @@ function renderChatArea(
     if (!messagesArea.isConnected || currentChatState.itemId !== item.id) {
       return;
     }
-    currentChatState.itemId = item.id;
     currentChatState.threadId = thread.id;
+    currentChatState.sourceMessages = thread.messages;
     currentChatState.conversationHistory = normalizeChatMessages(
       thread.messages,
     );
@@ -4814,7 +4794,11 @@ function renderChatArea(
         .map((message) => message.pairId!),
     );
     renderRelatedControls();
-    renderPersistedMessages(currentChatState.conversationHistory);
+    const active = activeChatTurns.get(thread);
+    renderPersistedMessages(
+      currentChatState.conversationHistory,
+      !!active && !active.signal.aborted,
+    );
     refreshThreadSelect();
     syncQuickChatThreadControls();
   };
@@ -4831,19 +4815,48 @@ function renderChatArea(
         currentChatState.threadId,
       );
       if (existing) {
+        // markPairSaved updates a message in place, even in another view.
         if (
-          currentChatState.conversationHistory.length === 0 &&
-          existing.messages.length > 0
+          currentChatState.sourceMessages !== existing.messages ||
+          existing.messages.some(
+            (message) =>
+              message.savedToNote &&
+              message.pairId &&
+              !currentChatState.savedPairIds.has(message.pairId),
+          )
         ) {
           bindThreadToState(existing);
-          return;
+        } else {
+          refreshThreadSelect();
         }
-        renderPersistedMessages(currentChatState.conversationHistory);
-        refreshThreadSelect();
         return;
       }
+      // A sibling sidebar deleted the thread. Keep a pending question in
+      // the composer instead of submitting it to the replacement thread.
+      quickChatBindGeneration++;
     }
     bindThreadToState(chatPersist.getOrCreateActiveThread(item.id));
+  };
+
+  // Validate even without a confirmation dialog. A cached panel may still
+  // show messages from before another view wrote or deleted this thread.
+  const writableThread = (): ChatPersistThread | null => {
+    if (!messagesArea.isConnected || !ownsChat()) return null;
+    const thread = chatPersist.getThread(item.id, currentChatState.threadId);
+    if (!thread || thread.messages !== currentChatState.sourceMessages) {
+      void ensureActiveThreadLoaded();
+      return null;
+    }
+    const active = activeChatTurns.get(thread);
+    if (
+      active &&
+      !active.signal.aborted &&
+      active !== currentChatState.abortController
+    ) {
+      setRelatedStatus(getString("itempane-generating-status"));
+      return null;
+    }
+    return thread;
   };
 
   newThreadBtn.addEventListener("click", async () => {
@@ -4862,7 +4875,7 @@ function renderChatArea(
   deleteThreadBtn.addEventListener("click", async () => {
     if (currentChatState.isChatting) return;
     const targetId = threadSelect.value || currentChatState.threadId;
-    if (!targetId) return;
+    if (!targetId || writableThread()?.id !== targetId) return;
     let confirmed = true;
     try {
       const win = doc.defaultView;
@@ -4880,6 +4893,7 @@ function renderChatArea(
     if (!isBoundGeneration(generation) || currentChatState.isChatting) {
       return;
     }
+    if (writableThread()?.id !== targetId) return;
     const next = chatPersist.deleteThread(item.id, targetId);
     if (next) {
       bindThreadToState(next);
@@ -5067,6 +5081,7 @@ function renderChatArea(
         opacity: 0.75;
       `;
       removeBtn.addEventListener("click", () => {
+        if (!writableThread()) return;
         currentChatState.relatedItems = currentChatState.relatedItems.filter(
           (candidate) => candidate.itemId !== ref.itemId,
         );
@@ -5146,6 +5161,7 @@ function renderChatArea(
     refs: QuickChatRelatedItemRef[],
     mode: QuickChatRelatedMode,
   ): boolean {
+    if (!writableThread()) return false;
     const validation = validateQuickChatRelatedSelection(refs, mode);
     if (!validation.ok) {
       showRelatedLimitMessage(mode);
@@ -5351,11 +5367,11 @@ function renderChatArea(
     justify-content: center;
   `;
   stopBtn.addEventListener("click", () => {
-    if (activeQuickChatRequest?.owner !== messagesArea) return;
+    if (!currentChatState.abortController) return;
     stopBtn.textContent = getString("itempane-stopping");
     stopBtn.style.background = "#9e9e9e";
     (stopBtn as HTMLButtonElement).disabled = true;
-    activeQuickChatRequest.controller.abort(getString("itempane-stop-current"));
+    currentChatState.abortController.abort(getString("itempane-stop-current"));
   });
 
   const resizeQuickChatInput = (): void => {
@@ -5372,15 +5388,9 @@ function renderChatArea(
     composer.style.boxShadow = "inset 0 1px 0 rgba(255, 255, 255, 0.06)";
   });
 
-  const startNewQuickChatConversation = async (): Promise<void> => {
-    const generation = ++quickChatBindGeneration;
-    if (!currentChatState.threadId) {
-      await chatPersist.ensureLoaded();
-      if (!isBoundGeneration(generation)) return;
-      currentChatState.threadId = chatPersist.getOrCreateActiveThread(
-        item.id,
-      ).id;
-    }
+  const startNewQuickChatConversation = (): void => {
+    if (!writableThread()) return;
+    quickChatBindGeneration++;
     currentChatState.abortController?.abort(
       getString("itempane-quick-chat-new-conversation-abort"),
     );
@@ -5415,7 +5425,7 @@ function renderChatArea(
       currentChatState.savedPairIds.size > 0 ||
       messagesArea.querySelector("[data-pair-id]") !== null;
     if (!hasConversationContent) {
-      void startNewQuickChatConversation();
+      startNewQuickChatConversation();
       return;
     }
 
@@ -5424,14 +5434,20 @@ function renderChatArea(
     );
     if (!suppressWarning) {
       const generation = quickChatBindGeneration;
+      const snapshot = currentChatState.sourceMessages;
       const confirmed = await confirmQuickChatNewConversation(doc);
-      if (!confirmed.ok || !isBoundGeneration(generation)) return;
+      if (
+        !confirmed.ok ||
+        !isBoundGeneration(generation) ||
+        currentChatState.sourceMessages !== snapshot
+      )
+        return;
       if (confirmed.suppressFutureWarning) {
         setPref("quickChatSuppressNewConversationWarning", true);
       }
     }
 
-    void startNewQuickChatConversation();
+    startNewQuickChatConversation();
   });
 
   composerTools.appendChild(openPickerBtn);
@@ -5479,8 +5495,7 @@ function renderChatArea(
   const loadPdfContentIfNeeded = (
     controller = createChatAbortController(),
   ): Promise<void> => {
-    const requestState = currentChatState;
-    if (requestState.pdfContent) {
+    if (currentChatState.pdfContent) {
       if (!messagesArea.textContent?.trim()) {
         showPdfStatus(
           `<div style="color: #4caf50; text-align: center; padding: 10px;">${getString("itempane-chat-pdf-loaded")}</div>`,
@@ -5488,20 +5503,11 @@ function renderChatArea(
       }
       return Promise.resolve();
     }
-    if (
-      quickChatPdfLoad?.owner === messagesArea &&
-      !quickChatPdfLoad.controller.signal.aborted
-    ) {
+    if (quickChatPdfLoad && !quickChatPdfLoad.controller.signal.aborted) {
       return quickChatPdfLoad.ready;
     }
-    quickChatPdfLoad?.controller.abort(
-      getString("itempane-quick-chat-abort-refreshed"),
-    );
     const isCurrentLoad = () =>
-      !controller.signal.aborted &&
-      currentChatState === requestState &&
-      currentChatState.itemId === item.id &&
-      messagesArea.isConnected;
+      !controller.signal.aborted && ownsChat() && messagesArea.isConnected;
 
     const ready = (async () => {
       try {
@@ -5549,7 +5555,7 @@ function renderChatArea(
           quickChatPdfLoad = null;
       }
     })();
-    quickChatPdfLoad = { owner: messagesArea, controller, ready };
+    quickChatPdfLoad = { controller, ready };
     return ready;
   };
 
@@ -5567,14 +5573,6 @@ function renderChatArea(
     setQuickChatButtonActive(quickChatBtn, false);
   };
 
-  const previousToggleListener = quickChatToggleListeners.get(body);
-  if (previousToggleListener) {
-    body.removeEventListener(
-      "ai-butler-toggle-inline-chat",
-      previousToggleListener,
-    );
-  }
-
   const toggleListener: EventListener = (event: Event) => {
     const detail = (
       event as CustomEvent<{ button?: HTMLButtonElement | undefined }>
@@ -5587,7 +5585,17 @@ function renderChatArea(
     }
   };
   body.addEventListener("ai-butler-toggle-inline-chat", toggleListener);
-  quickChatToggleListeners.set(body, toggleListener);
+  sidebarChats.set(owner, {
+    state: currentChatState,
+    sync: ensureActiveThreadLoaded,
+    dispose() {
+      quickChatBindGeneration++;
+      body.removeEventListener("ai-butler-toggle-inline-chat", toggleListener);
+      const reason = getString("itempane-quick-chat-abort-refreshed");
+      currentChatState.abortController?.abort(reason);
+      quickChatPdfLoad?.controller.abort(reason);
+    },
+  });
 
   void ensureActiveThreadLoaded();
   syncQuickChatThreadControls();
@@ -5614,12 +5622,13 @@ function renderChatArea(
     )
       return;
 
+    const thread = writableThread();
+    if (!thread) return;
     currentChatState.isChatting = true;
     syncQuickChatThreadControls();
     // A send during preload takes ownership of the same extraction and its signal.
     currentChatState.abortController =
-      quickChatPdfLoad?.owner === messagesArea &&
-      !quickChatPdfLoad.controller.signal.aborted
+      quickChatPdfLoad && !quickChatPdfLoad.controller.signal.aborted
         ? quickChatPdfLoad.controller
         : createChatAbortController();
     const requestState = currentChatState;
@@ -5627,12 +5636,8 @@ function renderChatArea(
     const requestItemId = currentChatState.itemId;
     const requestThreadId = currentChatState.threadId;
     const requestContext = cloneChatContext(requestState);
-    activeQuickChatRequest = {
-      owner: messagesArea,
-      controller: requestController,
-    };
     const isCurrentRequest = (): boolean =>
-      currentChatState === requestState &&
+      ownsChat() &&
       currentChatState.threadId === requestThreadId &&
       currentChatState.abortController === requestController;
     const canContinue = (): boolean => {
@@ -5773,6 +5778,9 @@ function renderChatArea(
         answer,
         answer && !answer.stopped ? requestContext : undefined,
       );
+      if (saved && currentChatState.threadId === requestThreadId) {
+        currentChatState.sourceMessages = thread.messages;
+      }
       const history = currentChatState.conversationHistory;
       const last = history[history.length - 1];
       if (
@@ -5812,6 +5820,7 @@ function renderChatArea(
     };
 
     try {
+      activeChatTurns.set(thread, requestController);
       persistActiveQuickChatThread();
       requestController.signal.addEventListener?.("abort", recordStoppedTurn, {
         once: true,
@@ -5929,8 +5938,8 @@ function renderChatArea(
       );
       streamRenderer.dispose();
       const stateIsCurrent = isCurrentRequest();
-      if (activeQuickChatRequest?.controller === requestController) {
-        activeQuickChatRequest = null;
+      if (activeChatTurns.get(thread) === requestController) {
+        activeChatTurns.delete(thread);
       }
       if (stateIsCurrent) {
         currentChatState.isChatting = false;
@@ -5952,7 +5961,16 @@ function renderChatArea(
         (stopBtn as HTMLButtonElement).disabled = false;
         (inputBox as HTMLTextAreaElement).disabled = false;
         // 只有当前请求才抢焦点：过期请求不得打断用户（#427）。
-        if (stateIsCurrent && messagesArea.isConnected) inputBox.focus();
+        const selected = getSelectedSidebarContext();
+        if (
+          stateIsCurrent &&
+          messagesArea.isConnected &&
+          selected?.body === owner
+        ) {
+          inputBox.focus();
+        } else if (selected?.itemId === item.id && selected.body !== owner) {
+          void sidebarChats.get(selected.body)?.sync();
+        }
       }
     }
   });

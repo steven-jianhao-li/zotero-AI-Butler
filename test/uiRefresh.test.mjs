@@ -283,8 +283,7 @@ export { renderItemPaneSection };
 export function setFixture(body, item) {
   sidebarContexts.set(body, { body, item, itemId: item.id, visibilityKey: "{}", handleOpenAIChat: async () => {} });
   if (${editing}) sidebarNoteEdits.set(body.editor, { itemId: item.id });
-  currentChatState.itemId = item.id;
-  currentChatState.isChatting = ${chatting};
+  if (${chatting}) sidebarChats.set(body, { state: { itemId: item.id, isChatting: true }, dispose() {} });
 }`,
   );
   // A destructive render clears innerHTML before looking for the document.

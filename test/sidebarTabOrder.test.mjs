@@ -418,7 +418,7 @@ function settingsPageFixture(prefs) {
   return { page, ui, store };
 }
 
-test("sidebar visibility, table controls and theme rebuild the sidebar, ordering does not", () => {
+test("only visibility and theme rebuild the sidebar, table controls and ordering update in place", () => {
   const { page, ui, store } = settingsPageFixture({
     sidebarModuleVisibility: visibility(),
     markdownTheme: "github",
@@ -430,7 +430,7 @@ test("sidebar visibility, table controls and theme rebuild the sidebar, ordering
   store.enableTableFeature = true;
   assert.equal(page.readSidebarRebuildPrefs(), before);
   store.enableTableFeature = false;
-  assert.notEqual(page.readSidebarRebuildPrefs(), before);
+  assert.equal(page.readSidebarRebuildPrefs(), before);
   store.enableTableFeature = true;
   store.markdownTheme = "academic";
   assert.notEqual(page.readSidebarRebuildPrefs(), before);

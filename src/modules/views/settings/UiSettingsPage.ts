@@ -15,7 +15,6 @@ import {
   getSidebarModuleOrder,
   getSidebarModuleVisibility,
   isContextMenuCollapsed,
-  isTableFeatureEnabled,
   resetUICustomizationPrefs,
   setContextMenuCollapsed,
   setContextMenuItemOrder,
@@ -41,11 +40,10 @@ const DEFAULT_TABLE_STRATEGY = "skip";
 const DEFAULT_MARKDOWN_THEME = "github";
 
 // Only settings read while constructing the panels require a rebuild.
-// Ordering is applied in place. Auto-scroll is read on each scroll.
+// Ordering and table controls update in place. Auto-scroll is read on each scroll.
 function readSidebarRebuildPrefs(): string {
   return JSON.stringify({
     visibility: getSidebarModuleVisibility(),
-    tableEnabled: isTableFeatureEnabled(),
     theme:
       (getPref("markdownTheme" as any) as string) || DEFAULT_MARKDOWN_THEME,
   });

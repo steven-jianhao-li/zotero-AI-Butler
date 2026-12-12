@@ -131,7 +131,7 @@ const doc = {
 function sidebar(imports = {}, globals = {}) {
   return load(
     `${sidebarSource}
-export { getAvailableSidebarTabs, renderSidebarTabPanel, createQuickChatPairActions, renderChatArea, renderQuickChatAnswer, cleanupSidebarWorkspace };
+export { getAvailableSidebarTabs, renderSidebarTabPanel, createQuickChatPairActions, renderChatArea, renderQuickChatAnswer, cleanupSidebarWorkspace, sidebarContexts };
 export const getState = (panel) => sidebarChats.get(panel)?.state;
 export const syncChat = (panel) => sidebarChats.get(panel)?.sync();
 renderImageSummarySection = (...args) => __renderImage(...args);
@@ -258,6 +258,70 @@ test("table visibility and generation remain separate controls (#427)", async ()
 
   const hidden = tableFixture({ generationEnabled: true, tableVisible: false });
   assert.equal(hidden.ui.getAvailableSidebarTabs().length, 0);
+});
+
+test("refilling a table updates its own pane even with duplicate content IDs (#472)", async () => {
+  const { ui, panel, item } = tableFixture({
+    generationEnabled: true,
+    content: "Current table",
+  });
+  const other = new Element("div");
+  other.innerHTML = "Other table";
+  const sharedDoc = { ...doc, getElementById: () => other };
+  ui.renderSidebarTabPanel("quickRead", panel, sharedDoc, item);
+  await new Promise(setImmediate);
+  const content = panel.querySelector("#ai-butler-table-content");
+  content.innerHTML = "Old table";
+  await panel.find((node) => node.tag === "button").click();
+  assert.equal(other.html, "Other table");
+  assert.match(content.html, /Current table/);
+});
+
+test("table controls update in every open pane without replacing saved tables (#472)", async () => {
+  const { ui, preferences, item } = tableFixture({
+    generationEnabled: false,
+    content: "| Paper | Result |\n| --- | --- |\n| Example | Preserved |",
+  });
+  const panels = ["zotero-pane", "A", "B"].map((tabID) => {
+    const body = new Element("div");
+    body.closest = () => ({ tabID });
+    body.ownerDocument = { defaultView: { Zotero_Tabs: { selectedID: "A" } } };
+    ui.sidebarContexts.set(body, { body, item, itemId: item.id });
+    ui.renderSidebarTabPanel("quickRead", body, doc, item, undefined, body);
+    const section = body.children[0];
+    return {
+      body,
+      section,
+      button: section.children[0].children[1].children[0],
+      content: body.querySelector("#ai-butler-table-content"),
+    };
+  });
+  await new Promise(setImmediate);
+  for (const enabled of [true, false]) {
+    preferences.enableTableFeature = enabled;
+    await ui.applySidebarSettingsChange({ rebuild: false });
+    for (const { body, section, button, content } of panels) {
+      assert.equal(button.disabled, !enabled);
+      assert.equal(button.style.cursor, enabled ? "pointer" : "not-allowed");
+      assert.equal(button.style.opacity, enabled ? "0.7" : "0.4");
+      assert.equal(
+        button.title,
+        enabled
+          ? "itempane-regenerate-table"
+          : "itempane-table-generation-disabled",
+      );
+      assert.equal(
+        section.children.some(
+          (child) =>
+            !child.hidden &&
+            child.textContent === "itempane-table-generation-disabled",
+        ),
+        !enabled,
+      );
+      assert.equal(body.querySelector("#ai-butler-table-content"), content);
+      assert.match(content.html, /<td>Preserved<\/td>/);
+    }
+  }
 });
 
 function closure(start, end) {

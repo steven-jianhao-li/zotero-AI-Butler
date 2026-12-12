@@ -235,6 +235,7 @@ type SidebarRenderContext = {
   itemId: number;
   handleOpenAIChat: (itemId: number) => Promise<void>;
   visibilityKey: string;
+  syncTableControls?: () => void;
   pendingTargets?: Set<SidebarAutoRefreshTarget>;
   refreshTimer?: ReturnType<typeof setTimeout>;
 };
@@ -972,13 +973,16 @@ export function registerItemPaneSection(
 /**
  * 设置页保存后调用，把新设置应用到已打开的侧边栏。
  *
- * 模块顺序原地重排。只有影响面板构建的设置才触发重建。
+ * 模块顺序和填表控件原地更新。只有影响面板构建的设置才触发重建。
  * 其他打开的侧栏由 Zotero 在显示时刷新过期的模块。
  */
 export async function applySidebarSettingsChange(options: {
   rebuild: boolean;
 }): Promise<void> {
   reorderRenderedSidebarTabs();
+  for (const { body, syncTableControls } of sidebarContexts.values()) {
+    if (body.isConnected) syncTableControls?.();
+  }
   refreshStaleSidebarSections(getSelectedSidebarContext()?.body);
   if (options.rebuild) {
     for (const edit of sidebarNoteEdits.values()) edit.rebuildAfterEdit = true;
@@ -2128,7 +2132,9 @@ function renderSidebarTabPanel(
       break;
     case "quickRead":
       if (isSidebarModuleEnabled("table")) {
-        renderTableSection(panel, doc, item);
+        const syncTableControls = renderTableSection(panel, doc, item);
+        const context = sidebarContexts.get(owner);
+        if (context) context.syncTableControls = syncTableControls;
       }
       if (isSidebarModuleEnabled("imageSummary")) {
         renderImageSummarySection(panel, doc, item);
@@ -3148,9 +3154,7 @@ function renderTableSection(
   body: HTMLElement,
   doc: Document,
   item: Zotero.Item,
-): void {
-  const canGenerateTable = isTableFeatureEnabled();
-
+): () => void {
   const tableSection = doc.createElement("div");
   tableSection.className = "ai-butler-table-section";
   tableSection.style.cssText = `
@@ -3240,24 +3244,16 @@ function renderTableSection(
   // 重新填表按钮
   const refillBtn = doc.createElement("button");
   refillBtn.textContent = getString("itempane-regenerate");
-  refillBtn.disabled = !canGenerateTable;
-  refillBtn.title = getString(
-    canGenerateTable
-      ? "itempane-regenerate-table"
-      : "itempane-table-generation-disabled",
-  );
   refillBtn.style.cssText = `
     padding: 2px 8px;
     border: 1px solid currentColor;
     border-radius: 3px;
     background: transparent;
-    cursor: ${canGenerateTable ? "pointer" : "not-allowed"};
     font-size: 11px;
     color: inherit;
     display: flex;
     align-items: center;
     justify-content: center;
-    opacity: ${canGenerateTable ? "0.7" : "0.4"};
     white-space: nowrap;
   `;
   refillBtn.addEventListener("mouseenter", () => {
@@ -3315,12 +3311,10 @@ function renderTableSection(
         }
       }
 
-      // 刷新内容
-      const tableContent = doc.getElementById(
-        "ai-butler-table-content",
-      ) as HTMLElement | null;
-      if (tableContent) {
-        await loadTableContent(item, tableContent);
+      // 同一文档的资料库和阅读器都有表格，不能按全局 ID 定位。
+      scheduleSidebarRefresh("table", item.id, tableContentEl);
+      if (tableContentEl.isConnected) {
+        await loadTableContent(item, tableContentEl);
       }
     } catch (err) {
       ztoolkit.log("[AI-Butler] 重新填表失败:", err);
@@ -3422,19 +3416,33 @@ function renderTableSection(
     }
   });
 
+  const hint = doc.createElement("div");
+  hint.style.cssText = "padding: 8px 10px; font-size: 12px; opacity: 0.7;";
+  const syncTableControls = () => {
+    const enabled = isTableFeatureEnabled();
+    if (refillBtn.disabled === !enabled && hint.hidden === enabled) return;
+    refillBtn.disabled = !enabled;
+    refillBtn.title = getString(
+      enabled
+        ? "itempane-regenerate-table"
+        : "itempane-table-generation-disabled",
+    );
+    refillBtn.style.cursor = enabled ? "pointer" : "not-allowed";
+    refillBtn.style.opacity = enabled ? "0.7" : "0.4";
+    refillBtn.style.background = "transparent";
+    hint.hidden = enabled;
+    hint.textContent = enabled ? "" : refillBtn.title;
+  };
+  syncTableControls();
   tableSection.appendChild(tableHeader);
-  if (!canGenerateTable) {
-    const hint = doc.createElement("div");
-    hint.textContent = getString("itempane-table-generation-disabled");
-    hint.style.cssText = "padding: 8px 10px; font-size: 12px; opacity: 0.7;";
-    tableSection.appendChild(hint);
-  }
+  tableSection.appendChild(hint);
   tableSection.appendChild(tableContentWrapper);
   tableSection.appendChild(tableResizeHandle);
   body.appendChild(tableSection);
 
   // 异步加载表格内容
   loadTableContent(item, tableContentEl);
+  return syncTableControls;
 }
 
 /**

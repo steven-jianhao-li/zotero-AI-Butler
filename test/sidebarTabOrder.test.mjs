@@ -55,9 +55,21 @@ export {
 };
 export function setRenderContext(body, item) {
   sidebarRenderContext = { body, item, itemId: item.id, handleOpenAIChat: async () => {} };
+}
+export { cancelSidebarNoteEdit, saveSidebarNoteEdit };
+export function beginEdit(item, note) {
+  sidebarNoteEditState = {
+    itemId: item.id, noteId: note.id, noteKind: "summary",
+    originalRawHtml: note.getNote(), isSaving: false,
+  };
+  Zotero.Items.getAsync = async (id) => id === note.id ? note : null;
 }`,
     ),
-    { "./uiCustomization": ui, "../utils/prefs": prefsModule },
+    {
+      "./uiCustomization": ui,
+      "../utils/prefs": prefsModule,
+      "../utils/locale": { getString: (key) => key, getLocaleID: (key) => key },
+    },
     { Zotero: { Items: { getAsync: async () => null } } },
   );
   return { sidebar, ui, store };
@@ -313,6 +325,56 @@ test("the sidebar refresh button still rebuilds after an order change", async ()
   await sidebar.refreshCurrentItemPaneSection({ force: true });
   assert.equal(body.innerHTML, "");
 });
+
+for (const action of ["save", "cancel", "failed save"]) {
+  test(`deferred settings wait for the note editor to close (${action})`, async () => {
+    const { sidebar, ui, body } = renderedBarFixture();
+    const item = { id: 1 };
+    const doc = { getElementById: () => null };
+    const editor = {
+      isConnected: true,
+      closest: () => ({ parentElement: body }),
+      dataset: { aiButlerEditMode: "true" },
+      style: {},
+      innerHTML: "unsaved changes",
+    };
+    let saved;
+    const note = {
+      id: 2,
+      getNote: () => "original",
+      setNote: (html) => {
+        saved = html;
+      },
+      saveTx: async () => {},
+    };
+    let rebuilds = 0;
+    sidebar.renderedSidebarTabs.get(body).rebuild = () => {
+      rebuilds++;
+    };
+    sidebar.beginEdit(item, note);
+    ui.setSidebarModuleVisibility(JSON.parse(visibility({ mindmap: false })));
+    await sidebar.applySidebarSettingsChange({ rebuild: true });
+    await sidebar.applySidebarSettingsChange({ rebuild: false });
+    assert.equal(rebuilds, 0);
+    assert.equal(editor.innerHTML, "unsaved changes");
+
+    if (action === "failed save") {
+      note.getNote = () => "changed elsewhere";
+      await sidebar.saveSidebarNoteEdit(doc, item, editor);
+      assert.equal(rebuilds, 0);
+      assert.equal(editor.dataset.aiButlerEditMode, "true");
+    }
+    if (action === "save") {
+      await sidebar.saveSidebarNoteEdit(doc, item, editor);
+      assert.equal(saved, "unsaved changes");
+    } else {
+      sidebar.cancelSidebarNoteEdit(doc, item, editor);
+      assert.equal(saved, undefined);
+    }
+    assert.equal(rebuilds, 1);
+    assert.equal(editor.dataset.aiButlerEditMode, undefined);
+  });
+}
 
 function uiSettingsSource() {
   return readFileSync(

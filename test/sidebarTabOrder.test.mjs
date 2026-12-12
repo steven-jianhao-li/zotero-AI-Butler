@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { atob, btoa } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { setImmediate } from "node:timers";
 import { URL } from "node:url";
+import { TextDecoder, TextEncoder } from "node:util";
 import vm from "node:vm";
 import { transformSync } from "esbuild";
 
@@ -31,7 +33,7 @@ function run(code, imports, globals = {}) {
   return module.exports;
 }
 
-function sidebarFixture(prefs, globals = {}) {
+function sidebarFixture(prefs, globals = {}, imports = {}) {
   const store = { ...prefs };
   const prefsModule = {
     getPref: (key) => store[key],
@@ -57,6 +59,10 @@ export {
   getSelectedSidebarContext,
   scheduleSidebarRefresh,
   getSidebarTabOrderKey,
+  loadNoteContent,
+  startSidebarNoteEdit,
+  deleteSidebarSummaryBlock,
+  getNoteMarkdownContent,
 };
 export function setRenderContext(body, item) {
   sidebarContexts.set(body, { body, item, itemId: item.id,
@@ -84,6 +90,7 @@ export function beginEdit(item, note, editor) {
       "../../package.json": {
         config: { addonID: "ai-butler@test", addonRef: "aibutler" },
       },
+      ...imports,
     },
     { Zotero: { Items: { getAsync: async () => null } }, ...globals },
   );
@@ -708,6 +715,23 @@ test("background completions coalesce independently for every cached view of the
   assert.deepEqual(lookups, [1, 1]);
 });
 
+test("a local note change requests a refresh only in other views of the paper", async () => {
+  const { sidebar, open, select } = registeredSection();
+  const library = open("zotero-pane", 1);
+  const source = {};
+  library.body.contains = (node) => node === source;
+  const local = recordRefreshQueries(library);
+  const reader = recordRefreshQueries(open("A", 1));
+  select("zotero-pane");
+  sidebar.scheduleSidebarRefresh("summary", 1, source);
+  select("zotero-pane");
+  await new Promise(setImmediate);
+  assert.deepEqual(local, []);
+  select("A");
+  await new Promise(setImmediate);
+  assert.deepEqual(reader, ["#ai-butler-note-content"]);
+});
+
 test("returning to a cached library retries only a still-stale section", async () => {
   const { sidebar, ui, open, select } = registeredSection();
   const library = open("zotero-pane");
@@ -774,4 +798,203 @@ test("save controls belong to the editor's own section even with duplicate IDs",
   sidebar.updateSidebarNoteEditControls(editor, "editing");
   assert.equal(local.style.display, "inline-flex");
   assert.equal(other.style.display, undefined);
+});
+
+function noteFixture({ confirmDelete = false } = {}) {
+  const locale = {
+    getString: (key, options) =>
+      options?.args?.label ?? options?.args?.model ?? key,
+  };
+  const metadata = run(
+    compile("modules/llmNoteMetadata.ts"),
+    { "../utils/locale": locale },
+    { atob, btoa, TextDecoder, TextEncoder },
+  );
+  const service = metadata.LLMNoteMetadataService;
+  const item = { id: 1 };
+  const note = {
+    id: 2,
+    html: "",
+    getNote() {
+      return this.html;
+    },
+    setNote(html) {
+      this.html = html;
+    },
+    saveTx: async () => {},
+  };
+  const setBlocks = (...ids) => {
+    note.html = ids
+      .map((id) =>
+        service.wrapHtml(`<p>Block-${id}</p>`, {
+          ...service.fromResponse("summary", { model: id }),
+          blockId: id,
+        }),
+      )
+      .join("");
+  };
+  setBlocks("X", "Y", "Z");
+  const prompts = [];
+  const { sidebar } = sidebarFixture(
+    {},
+    {
+      Zotero: {
+        getMainWindow: () => null,
+        Items: { getAsync: async () => note },
+      },
+      Services: {
+        prompt: {
+          confirm: (_win, _title, message) => {
+            prompts.push(message);
+            return confirmDelete;
+          },
+        },
+      },
+      DOMParser: class {
+        parseFromString() {
+          return { querySelector: () => null };
+        }
+      },
+    },
+    {
+      "../utils/locale": locale,
+      "./llmNoteMetadata": metadata,
+      "./aiNoteService": {
+        AiNoteService: {
+          findNoteRecord: async () => ({ note, rawHtml: note.html }),
+        },
+      },
+      "./noteMarkdown": {
+        addZoteroNoteOverflowGuards: (html) => html,
+        replaceInlineMath: (html) => html,
+      },
+      "./themeManager": {
+        themeManager: {
+          loadThemeCss: async () => "",
+          loadKatexCss: async () => "",
+          adaptCssForSidebar: () => "",
+        },
+      },
+    },
+  );
+  const element = (tag) => ({
+    ...fakeElement(tag),
+    dataset: {},
+    children: [],
+    appendChild(child) {
+      this.children.push(child);
+    },
+    addEventListener(event, listener) {
+      this[event] = listener;
+    },
+    set innerHTML(_html) {
+      this.children = [];
+    },
+  });
+  const doc = {
+    createElement: element,
+    getElementById: () => element("style"),
+    addEventListener() {},
+  };
+  const open = async () => {
+    const menu = element("menu");
+    const selector = element("select");
+    const section = {
+      querySelector: (id) =>
+        ({
+          "#ai-butler-note-metadata-menu": menu,
+          "#ai-butler-note-metadata-selector": selector,
+        })[id] ?? null,
+    };
+    const content = {
+      isConnected: true,
+      ownerDocument: doc,
+      style: {},
+      dataset: {},
+      closest: () => section,
+      addEventListener() {},
+      focus() {},
+    };
+    const reload = () => sidebar.loadNoteContent(doc, item, content);
+    await reload();
+    return {
+      content,
+      reload,
+      async choose(index) {
+        menu.children[index].click({ stopPropagation() {} });
+        await new Promise(setImmediate);
+      },
+      copy: () => sidebar.getNoteMarkdownContent(item, content),
+      edit: () => sidebar.startSidebarNoteEdit(doc, item, content),
+      remove: () => sidebar.deleteSidebarSummaryBlock(doc, item, content),
+    };
+  };
+  return { open, setBlocks, note, prompts };
+}
+
+test("copy, edit and delete follow the displayed block when another panel removes an earlier version", async () => {
+  const { open, setBlocks, prompts } = noteFixture();
+  const reader = await open();
+  await reader.choose(1);
+  assert.match(reader.content.innerHTML, /Block-Y/);
+  const library = await open();
+  await library.choose(0);
+  setBlocks("Y", "Z");
+  await library.reload();
+  assert.equal(await reader.copy(), "Block-Y");
+  await reader.remove();
+  assert.deepEqual(prompts, ["Y"]);
+  await reader.edit();
+  assert.equal(reader.content.contentEditable, "true");
+  assert.match(reader.content.innerHTML, /Block-Y/);
+});
+
+test("confirmed deletions in two panels remove only the displayed versions", async () => {
+  const { open, note, prompts } = noteFixture({ confirmDelete: true });
+  const reader = await open();
+  await reader.choose(1);
+  const library = await open();
+  await library.choose(0);
+  await library.remove();
+  assert.doesNotMatch(note.html, /Block-X/);
+  assert.equal(await library.copy(), "Block-Y");
+  await reader.remove();
+  assert.deepEqual(prompts, ["X", "Y"]);
+  assert.doesNotMatch(note.html, /Block-[XY]/);
+  assert.equal(await reader.copy(), "Block-Z");
+});
+
+test("reloading a preview keeps its own block ID and new panels honor saved selections", async () => {
+  const { open, setBlocks } = noteFixture();
+  const reader = await open();
+  await reader.choose(1);
+  const library = await open();
+  assert.match(library.content.innerHTML, /Block-Y/);
+  await library.choose(2);
+  setBlocks("Y", "Z");
+  await reader.reload();
+  assert.match(reader.content.innerHTML, /Block-Y/);
+  assert.equal(await library.copy(), "Block-Z");
+});
+
+for (const action of ["edit", "remove", "copy"]) {
+  test(`a missing version cancels ${action} without targeting the replacement`, async () => {
+    const { open, setBlocks, prompts } = noteFixture();
+    const reader = await open();
+    await reader.choose(1);
+    setBlocks("X", "Z");
+    const result = await reader[action]();
+    if (action === "copy") assert.equal(result, null);
+    assert.notEqual(reader.content.contentEditable, "true");
+    assert.deepEqual(prompts, []);
+    assert.doesNotMatch(reader.content.innerHTML, /Block-Y/);
+  });
+}
+
+test("a replacement note cannot reuse the displayed note's block IDs", async () => {
+  const { open, note, prompts } = noteFixture();
+  const reader = await open();
+  note.id++;
+  await reader.remove();
+  assert.deepEqual(prompts, []);
 });

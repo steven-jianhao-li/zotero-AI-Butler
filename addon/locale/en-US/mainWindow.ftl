@@ -705,6 +705,7 @@ itempane-note-editing-cannot-delete = Editing; cannot delete the model summary.
 itempane-note-edit-failed = Edit failed: { $message }
 itempane-note-saving = Saving...
 itempane-note-stale-error = The current AI Summary / AI Deep Reading note was updated elsewhere. Copy your draft, refresh, and edit again.
+itempane-note-selection-changed = The selected note version has changed. Check the refreshed preview and try again.
 itempane-note-saved = Saved
 itempane-note-save-failed = Save failed
 itempane-note-cancelled = Cancelled

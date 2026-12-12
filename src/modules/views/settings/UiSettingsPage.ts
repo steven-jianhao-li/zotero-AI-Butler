@@ -15,6 +15,7 @@ import {
   getSidebarModuleOrder,
   getSidebarModuleVisibility,
   isContextMenuCollapsed,
+  isTableFeatureEnabled,
   resetUICustomizationPrefs,
   setContextMenuCollapsed,
   setContextMenuItemOrder,
@@ -36,52 +37,18 @@ import {
   createNotice,
 } from "../ui/components";
 
-// Prefs saved by this page, except the sidebar module order. If any of them
-// changes, open sidebars are rebuilt as before. The order alone is applied in
-// place, so an unchanged or order-only save keeps the current tab and drafts.
-const SIDEBAR_REBUILD_PREFS = [
-  "autoScroll",
-  "autoScan",
-  "autoScanSummaryEnabled",
-  "autoScanDeepReadEnabled",
-  "saveChatHistory",
-  "openTaskPanelOnSummon",
-  "enableTableFeature",
-  "noteStrategy",
-  "tableStrategy",
-  "markdownTheme",
-  "contextMenuItemVisibility",
-  "contextMenuItemOrder",
-  "contextMenuCollapsed",
-  "sidebarModuleVisibility",
-] as const;
-
 const DEFAULT_TABLE_STRATEGY = "skip";
 const DEFAULT_MARKDOWN_THEME = "github";
 
-// Compare the values the plugin actually uses, so the first save is not a
-// change by itself: JSON prefs are rewritten in normalized form (e.g. with
-// newer menu items), and unset prefs are written with their fallback.
-const EFFECTIVE_PREF_READERS: Partial<
-  Record<(typeof SIDEBAR_REBUILD_PREFS)[number], () => unknown>
-> = {
-  tableStrategy: () =>
-    (getPref("tableStrategy" as any) as string) || DEFAULT_TABLE_STRATEGY,
-  markdownTheme: () =>
-    (getPref("markdownTheme" as any) as string) || DEFAULT_MARKDOWN_THEME,
-  contextMenuItemVisibility: getContextMenuItemVisibility,
-  contextMenuItemOrder: getContextMenuItemOrder,
-  contextMenuCollapsed: isContextMenuCollapsed,
-  sidebarModuleVisibility: getSidebarModuleVisibility,
-};
-
+// Only settings read while constructing the panels require a rebuild.
+// Ordering is applied in place. Auto-scroll is read on each scroll.
 function readSidebarRebuildPrefs(): string {
-  return JSON.stringify(
-    SIDEBAR_REBUILD_PREFS.map((key) => {
-      const read = EFFECTIVE_PREF_READERS[key];
-      return read ? read() : getPref(key as any);
-    }),
-  );
+  return JSON.stringify({
+    visibility: getSidebarModuleVisibility(),
+    tableEnabled: isTableFeatureEnabled(),
+    theme:
+      (getPref("markdownTheme" as any) as string) || DEFAULT_MARKDOWN_THEME,
+  });
 }
 
 export class UiSettingsPage {
@@ -424,6 +391,11 @@ export class UiSettingsPage {
       "#9e9e9e",
     );
     btnReset.addEventListener("click", async () => {
+      if (this.autoSaveTimer) {
+        clearTimeout(this.autoSaveTimer);
+        this.autoSaveTimer = null;
+      }
+      const prefsBefore = readSidebarRebuildPrefs();
       setPref("autoScroll", true as any);
       setPref("autoScan", true as any);
       setPref("autoScanSummaryEnabled" as any, true as any);
@@ -435,7 +407,9 @@ export class UiSettingsPage {
       setPref("tableStrategy" as any, "skip");
       resetUICustomizationPrefs();
       AutoScanManager.getInstance().reload();
-      await this.applyLiveUICustomization();
+      await this.applyLiveUICustomization({
+        rebuildSidebar: readSidebarRebuildPrefs() !== prefsBefore,
+      });
       this.render();
       new ztoolkit.ProgressWindow(getString("settings-ui-progress-title"))
         .createLine({
@@ -852,9 +826,9 @@ export class UiSettingsPage {
     return button;
   }
 
-  private async applyLiveUICustomization(
-    options: { rebuildSidebar: boolean } = { rebuildSidebar: true },
-  ): Promise<void> {
+  private async applyLiveUICustomization(options: {
+    rebuildSidebar: boolean;
+  }): Promise<void> {
     try {
       const { applySidebarSettingsChange } =
         await import("../../ItemPaneSection");

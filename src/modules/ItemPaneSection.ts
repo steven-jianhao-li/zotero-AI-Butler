@@ -279,6 +279,7 @@ type SidebarTabDefinition = {
 };
 
 type RenderedSidebarTabs = {
+  itemId: number;
   visibilityKey: string;
   orderKey: string;
   reorder: (tabs: SidebarTabDefinition[]) => void;
@@ -892,22 +893,22 @@ export function registerItemPaneSection(
   }
 }
 
+function deferRebuildIfEditing(): boolean {
+  if (!sidebarNoteEditState) return false;
+  sidebarNoteEditState.rebuildAfterEdit = true;
+  return true;
+}
+
 /**
  * 设置页保存后调用，把新设置应用到已打开的侧边栏。
  *
- * 模块顺序总是原地重排，不重建面板。只有设置页判断这次保存改了
- * 顺序以外的设置（`rebuild`）时，才重建当前侧边栏；只改顺序或没有
- * 变化时，当前标签和未发送的对话草稿都会保留。
+ * 模块顺序原地重排。只有影响面板构建的设置才触发重建。
  */
 export async function applySidebarSettingsChange(options: {
   rebuild: boolean;
 }): Promise<void> {
   reorderRenderedSidebarTabs();
-  if (options.rebuild) {
-    if (sidebarNoteEditState) {
-      sidebarNoteEditState.rebuildAfterEdit = true;
-      return;
-    }
+  if (options.rebuild && !deferRebuildIfEditing()) {
     await refreshCurrentItemPaneSection({ force: true });
   }
 }
@@ -934,7 +935,8 @@ export async function refreshCurrentItemPaneSection(options?: {
     return;
   }
 
-  const { body, itemId, handleOpenAIChat } = sidebarRenderContext;
+  const context = sidebarRenderContext;
+  const { body, itemId, handleOpenAIChat } = context;
   if (!body.isConnected) {
     sidebarRenderContext = null;
     return;
@@ -950,7 +952,8 @@ export async function refreshCurrentItemPaneSection(options?: {
     // 使用缓存的 item 继续刷新
   }
 
-  if (!item) return;
+  if (!item || !body.isConnected || sidebarRenderContext !== context) return;
+  if (deferRebuildIfEditing()) return;
   renderItemPaneSection(body, item, handleOpenAIChat, options?.force ?? true);
 }
 
@@ -996,6 +999,29 @@ function resetQuickChatState(itemId: number | null): void {
   };
 }
 
+function readSidebarInputs(body: HTMLElement, itemId?: number) {
+  if (!itemId || renderedSidebarTabs.get(body)?.itemId !== itemId) return {};
+  return {
+    draft: body.querySelector<HTMLTextAreaElement>(
+      "#ai-butler-inline-chat textarea",
+    )?.value,
+    previousTab: body.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"]',
+    )?.dataset.tabId,
+  };
+}
+
+function restoreSidebarDraft(shell: HTMLElement, draft?: string): void {
+  if (!draft) return;
+  const input = shell.querySelector<HTMLTextAreaElement>(
+    "#ai-butler-inline-chat textarea",
+  );
+  if (!input) return;
+  input.value = draft;
+  const win = input.ownerDocument?.defaultView;
+  if (win) input.dispatchEvent(new win.Event("input"));
+}
+
 function renderItemPaneSection(
   body: HTMLElement,
   item: Zotero.Item | undefined,
@@ -1028,6 +1054,9 @@ function renderItemPaneSection(
     return;
   }
 
+  // Inspect this body before removing the old panels. Another reader may
+  // have rendered more recently while an editor was deferring the rebuild.
+  const { draft, previousTab } = readSidebarInputs(body, item?.id);
   cleanupSidebarWorkspace(body);
   body.innerHTML = "";
   const doc = body.ownerDocument;
@@ -1175,7 +1204,7 @@ function renderItemPaneSection(
   content.className = "ai-butler-sidebar-content";
 
   const preferredActiveTab = String(
-    getPref("sidebarActiveTab") || "chat",
+    previousTab || getPref("sidebarActiveTab") || "chat",
   ) as SidebarTabId;
   let activeTab = tabs.some((tab) => tab.id === preferredActiveTab)
     ? preferredActiveTab
@@ -1273,11 +1302,13 @@ function renderItemPaneSection(
   shell.appendChild(nav);
   shell.appendChild(content);
   body.appendChild(shell);
+  restoreSidebarDraft(shell, draft);
   bindSidebarWheelTrap(shell);
 
   activateTab(activeTab);
 
   renderedSidebarTabs.set(body, {
+    itemId: item.id,
     visibilityKey: getSidebarTabVisibilityKey(visibility),
     orderKey: getSidebarTabOrderKey(tabs),
     rebuild: () => renderItemPaneSection(body, item, handleOpenAIChat, true),

@@ -47,6 +47,8 @@ function sidebarFixture(prefs) {
       `
 export {
   getAvailableSidebarTabs,
+  readSidebarInputs,
+  restoreSidebarDraft,
   applySidebarTabOverflow,
   reorderSidebarTabBar,
   renderedSidebarTabs,
@@ -252,6 +254,7 @@ function renderedBarFixture(prefs = { sidebarModuleVisibility: visibility() }) {
   sidebar.setRenderContext(body, { id: 1, isRegularItem: () => true });
   let reorders = 0;
   sidebar.renderedSidebarTabs.set(body, {
+    itemId: 1,
     visibilityKey: sidebar.getSidebarTabVisibilityKey(
       ui.getSidebarModuleVisibility(),
     ),
@@ -376,13 +379,6 @@ for (const action of ["save", "cancel", "failed save"]) {
   });
 }
 
-function uiSettingsSource() {
-  return readFileSync(
-    new URL("../src/modules/views/settings/UiSettingsPage.ts", import.meta.url),
-    "utf8",
-  );
-}
-
 function settingsPageFixture(prefs) {
   const store = { ...prefs };
   const prefsModule = {
@@ -397,14 +393,14 @@ function settingsPageFixture(prefs) {
   const page = run(
     compile(
       "modules/views/settings/UiSettingsPage.ts",
-      "\nexport { readSidebarRebuildPrefs, SIDEBAR_REBUILD_PREFS };",
+      "\nexport { readSidebarRebuildPrefs };",
     ),
     { "../../../utils/prefs": prefsModule, "../../uiCustomization": ui },
   );
   return { page, ui, store };
 }
 
-test("settings saves rebuild the sidebar only when something besides the order changed", () => {
+test("sidebar visibility, table controls and theme rebuild the sidebar, ordering does not", () => {
   const { page, ui, store } = settingsPageFixture({
     sidebarModuleVisibility: visibility(),
     markdownTheme: "github",
@@ -413,6 +409,11 @@ test("settings saves rebuild the sidebar only when something besides the order c
   ui.setSidebarModuleOrder(MINDMAP_FIRST);
   assert.equal(page.readSidebarRebuildPrefs(), before);
 
+  store.enableTableFeature = true;
+  assert.equal(page.readSidebarRebuildPrefs(), before);
+  store.enableTableFeature = false;
+  assert.notEqual(page.readSidebarRebuildPrefs(), before);
+  store.enableTableFeature = true;
   store.markdownTheme = "academic";
   assert.notEqual(page.readSidebarRebuildPrefs(), before);
   store.markdownTheme = "github";
@@ -446,28 +447,34 @@ test("the first save writing unset prefs with their fallback does not rebuild", 
   assert.notEqual(page.readSidebarRebuildPrefs(), before);
 });
 
-test("every pref the UI settings page saves, except the order, can trigger a rebuild", () => {
-  const source = uiSettingsSource();
-  const save = source.slice(
-    source.indexOf("const saveCurrentSettings"),
-    source.indexOf("scheduleAutoSave = () =>"),
+test("auto-scroll and unrelated settings do not defer a destructive rebuild (#471)", () => {
+  const { page, ui, store } = settingsPageFixture({ autoScroll: true });
+  const before = page.readSidebarRebuildPrefs();
+  store.autoScroll = false;
+  store.autoScan = true;
+  store.saveChatHistory = false;
+  store.noteStrategy = "append";
+  ui.setContextMenuCollapsed(true);
+  assert.equal(page.readSidebarRebuildPrefs(), before);
+});
+
+test("a forced rebuild restores only this paper's draft and active tab (#471)", () => {
+  const { sidebar, body } = renderedBarFixture();
+  const text = "unsent\nquestion";
+  body.querySelector = (selector) =>
+    selector.includes("textarea")
+      ? { value: text }
+      : { dataset: { tabId: "deepRead" } };
+  const inputs = sidebar.readSidebarInputs(body, 1);
+  const replacement = { value: "" };
+  sidebar.restoreSidebarDraft(
+    { querySelector: () => replacement },
+    inputs.draft,
   );
-  const saved = new Set(
-    [...save.matchAll(/setPref\(\s*"(\w+)"/g)].map((m) => m[1]),
-  );
-  // uiCustomization setters write the pref named after them.
-  for (const [, name] of save.matchAll(
-    /\bset((?:ContextMenu|SidebarModule)\w+)\(/g,
-  )) {
-    saved.add(name[0].toLowerCase() + name.slice(1));
-  }
-  const { page } = settingsPageFixture({});
-  const rebuildPrefs = new Set(page.SIDEBAR_REBUILD_PREFS);
-  assert.ok(saved.has("sidebarModuleOrder"));
-  assert.equal(rebuildPrefs.has("sidebarModuleOrder"), false);
-  saved.delete("sidebarModuleOrder");
-  assert.deepEqual(
-    [...saved].filter((key) => !rebuildPrefs.has(key)),
-    [],
-  );
+  assert.equal(replacement.value, text);
+  assert.equal(inputs.previousTab, "deepRead");
+  assert.equal(sidebar.readSidebarInputs(body, 2).draft, undefined);
+  assert.equal(sidebar.readSidebarInputs(body, 2).previousTab, undefined);
+  // The user may have disabled quick chat in the same settings change.
+  sidebar.restoreSidebarDraft({ querySelector: () => null }, inputs.draft);
 });

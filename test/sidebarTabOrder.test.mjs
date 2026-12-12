@@ -63,12 +63,12 @@ export function markRendered(body) {
     getSidebarTabVisibilityKey(getSidebarModuleVisibility()),
   );
 }
-export { cancelSidebarNoteEdit, saveSidebarNoteEdit };
-export function beginEdit(item, note) {
-  sidebarNoteEditState = {
+export { cancelSidebarNoteEdit, saveSidebarNoteEdit, updateSidebarNoteEditControls, sidebarNoteEdits };
+export function beginEdit(item, note, editor) {
+  sidebarNoteEdits.set(editor, {
     itemId: item.id, noteId: note.id, noteKind: "summary",
     originalRawHtml: note.getNote(), isSaving: false,
-  };
+  });
   Zotero.Items.getAsync = async (id) => id === note.id ? note : null;
 }`,
     ),
@@ -342,7 +342,7 @@ for (const action of ["save", "cancel", "failed save"]) {
     const doc = { getElementById: () => null };
     const editor = {
       isConnected: true,
-      closest: () => ({ parentElement: body }),
+      closest: () => ({ parentElement: body, querySelector: () => null }),
       dataset: { aiButlerEditMode: "true" },
       style: {},
       innerHTML: "unsaved changes",
@@ -360,7 +360,8 @@ for (const action of ["save", "cancel", "failed save"]) {
     sidebar.renderedSidebarTabs.get(body).rebuild = () => {
       rebuilds++;
     };
-    sidebar.beginEdit(item, note);
+    body.contains = (child) => child === editor;
+    sidebar.beginEdit(item, note, editor);
     ui.setSidebarModuleVisibility(JSON.parse(visibility({ mindmap: false })));
     await sidebar.applySidebarSettingsChange({ rebuild: true });
     await sidebar.applySidebarSettingsChange({ rebuild: false });
@@ -562,4 +563,41 @@ test("a destroyed sidebar is no longer refreshed", async () => {
   ui.setSidebarModuleVisibility(JSON.parse(visibility({ mindmap: false })));
   await sidebar.applySidebarSettingsChange({ rebuild: true });
   assert.equal(closed.refreshes(), 0);
+});
+
+test("a cached reader keeps its editor even when another paper rendered last", () => {
+  const { sidebar, hooks, open } = registeredSection();
+  const a = open();
+  const b = open();
+  const item = { id: 1, isRegularItem: () => true };
+  const editor = { style: {}, dataset: { aiButlerEditMode: "true" } };
+  a.body.contains = (node) => node === editor;
+  a.body.innerHTML = "uncommitted edit";
+  sidebar.beginEdit(item, { id: 3, getNote: () => "original" }, editor);
+  sidebar.setRenderContext(b.body, { ...item, id: 2 });
+  hooks.onRender({ body: a.body, item });
+  assert.equal(a.body.innerHTML, "uncommitted edit");
+  hooks.onDestroy({ body: b.body });
+  assert.equal(sidebar.sidebarNoteEdits.has(editor), true);
+  hooks.onDestroy({ body: a.body });
+  assert.equal(sidebar.sidebarNoteEdits.size, 0);
+});
+
+test("save controls belong to the editor's own section even with duplicate IDs", () => {
+  const { sidebar } = sidebarFixture({});
+  const local = fakeElement("save");
+  const other = fakeElement("save");
+  const editor = {
+    ownerDocument: { getElementById: () => other },
+    closest: (selector) => {
+      assert.equal(selector, ".ai-butler-note-section");
+      return {
+        querySelector: (id) =>
+          id === "#ai-butler-save-note-btn" ? local : null,
+      };
+    },
+  };
+  sidebar.updateSidebarNoteEditControls(editor, "editing");
+  assert.equal(local.style.display, "inline-flex");
+  assert.equal(other.style.display, undefined);
 });

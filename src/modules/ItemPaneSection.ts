@@ -260,7 +260,8 @@ type SidebarNoteEditState = {
 
 let sidebarAutoRefreshBound = false;
 let sidebarRefreshTimer: number | null = null;
-let sidebarNoteEditState: SidebarNoteEditState | null = null;
+// The library and multiple readers (even for the same item) share a document.
+const sidebarNoteEdits = new Map<HTMLElement, SidebarNoteEditState>();
 const pendingSidebarRefreshTargets = new Set<SidebarAutoRefreshTarget>();
 const quickChatToggleListeners = new WeakMap<HTMLElement, EventListener>();
 const sidebarNoteEditEventCleanups = new WeakMap<HTMLElement, () => void>();
@@ -338,22 +339,35 @@ function setSidebarContext(doc: Document, item: Zotero.Item | null): void {
   void ensureSidebarAutoRefresh();
 }
 
-function isSidebarNoteEditing(itemId?: number): boolean {
+function getSidebarEditors(body: Element) {
+  return Array.from(sidebarNoteEdits).filter(([editor]) =>
+    body.contains(editor),
+  );
+}
+
+function getNoteControl<T extends HTMLElement>(
+  noteContent: HTMLElement,
+  baseId: string,
+  kind: AiNoteKind,
+): T | null {
   return (
-    !!sidebarNoteEditState &&
-    (typeof itemId !== "number" || sidebarNoteEditState.itemId === itemId)
+    noteContent
+      .closest(".ai-butler-note-section")
+      ?.querySelector<T>(`#${getSidebarNoteElementId(baseId, kind)}`) ?? null
   );
 }
 
 function setSidebarNoteEditStatus(
-  doc: Document,
+  noteContent: HTMLElement,
   message: string,
   color = "rgba(128, 128, 128, 0.85)",
   kind: AiNoteKind = "summary",
 ): void {
-  const status = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-edit-status", kind),
-  ) as HTMLElement | null;
+  const status = getNoteControl<HTMLElement>(
+    noteContent,
+    "ai-butler-note-edit-status",
+    kind,
+  );
   if (!status) return;
   status.textContent = message;
   status.style.color = color;
@@ -367,33 +381,47 @@ function setButtonDisabled(btn: HTMLButtonElement | null, disabled: boolean) {
 }
 
 function updateSidebarNoteEditControls(
-  doc: Document,
+  noteContent: HTMLElement,
   mode: "missing" | "preview" | "editing" | "saving",
   message = "",
   messageColor?: string,
   kind: AiNoteKind = "summary",
 ): void {
-  const editBtn = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-edit-note-btn", kind),
-  ) as HTMLButtonElement | null;
-  const saveBtn = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-save-note-btn", kind),
-  ) as HTMLButtonElement | null;
-  const cancelBtn = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-cancel-note-btn", kind),
-  ) as HTMLButtonElement | null;
-  const copyBtn = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-copy-note-btn", kind),
-  ) as HTMLButtonElement | null;
-  const deleteBtn = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-delete-note-block-btn", kind),
-  ) as HTMLButtonElement | null;
-  const metadataSelector = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-selector", kind),
-  ) as HTMLSelectElement | null;
-  const metadataButton = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-button", kind),
-  ) as HTMLButtonElement | null;
+  const editBtn = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-edit-note-btn",
+    kind,
+  );
+  const saveBtn = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-save-note-btn",
+    kind,
+  );
+  const cancelBtn = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-cancel-note-btn",
+    kind,
+  );
+  const copyBtn = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-copy-note-btn",
+    kind,
+  );
+  const deleteBtn = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-delete-note-block-btn",
+    kind,
+  );
+  const metadataSelector = getNoteControl<HTMLSelectElement>(
+    noteContent,
+    "ai-butler-note-metadata-selector",
+    kind,
+  );
+  const metadataButton = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-note-metadata-button",
+    kind,
+  );
 
   const isEditing = mode === "editing" || mode === "saving";
   if (editBtn) {
@@ -420,10 +448,10 @@ function updateSidebarNoteEditControls(
     metadataButton.style.cursor = isEditing ? "not-allowed" : "pointer";
   }
   if (isEditing) {
-    hideSidebarMetadataMenu(doc, kind);
+    hideSidebarMetadataMenu(noteContent, kind);
   }
 
-  setSidebarNoteEditStatus(doc, message, messageColor, kind);
+  setSidebarNoteEditStatus(noteContent, message, messageColor, kind);
 }
 
 function resetSidebarNoteContentEditMode(noteContent: HTMLElement): void {
@@ -446,15 +474,20 @@ function finishSidebarNoteEdit(
   noteContent: HTMLElement,
   editState: SidebarNoteEditState,
 ): boolean {
-  if (sidebarNoteEditState !== editState) return true;
-  sidebarNoteEditState = null;
+  if (sidebarNoteEdits.get(noteContent) !== editState) return true;
+  sidebarNoteEdits.delete(noteContent);
   resetSidebarNoteContentEditMode(noteContent);
   if (!noteContent.isConnected) return true;
   if (!editState.rebuildAfterEdit) return false;
 
   const body = noteContent.closest(".ai-butler-sidebar-shell")?.parentElement;
   const rendered = body && renderedSidebarTabs.get(body);
-  if (!rendered) return false;
+  if (!rendered || !body) return false;
+  const remaining = getSidebarEditors(body);
+  if (remaining.length) {
+    for (const [, edit] of remaining) edit.rebuildAfterEdit = true;
+    return false;
+  }
   try {
     rendered.rebuild();
   } catch (error) {
@@ -762,9 +795,9 @@ async function runSidebarRefresh(): Promise<void> {
       getSidebarNoteElementId("ai-butler-note-content", "summary"),
     ) as HTMLElement | null;
     if (noteContent) {
-      if (isSidebarNoteEditing(itemId)) {
+      if (sidebarNoteEdits.has(noteContent)) {
         setSidebarNoteEditStatus(
-          doc,
+          noteContent,
           getString("itempane-note-editing-skip-auto-refresh"),
           undefined,
           "summary",
@@ -781,9 +814,9 @@ async function runSidebarRefresh(): Promise<void> {
       getSidebarNoteElementId("ai-butler-note-content", "deepRead"),
     ) as HTMLElement | null;
     if (noteContent) {
-      if (isSidebarNoteEditing(itemId)) {
+      if (sidebarNoteEdits.has(noteContent)) {
         setSidebarNoteEditStatus(
-          doc,
+          noteContent,
           getString("itempane-note-editing-skip-auto-refresh"),
           undefined,
           "deepRead",
@@ -915,10 +948,7 @@ export async function applySidebarSettingsChange(options: {
   reorderRenderedSidebarTabs();
   refreshStaleSidebarSections(sidebarRenderContext?.body);
   if (options.rebuild) {
-    if (sidebarNoteEditState) {
-      sidebarNoteEditState.rebuildAfterEdit = true;
-      return;
-    }
+    for (const edit of sidebarNoteEdits.values()) edit.rebuildAfterEdit = true;
     await refreshCurrentItemPaneSection({ force: true });
   }
 }
@@ -932,16 +962,13 @@ export async function refreshCurrentItemPaneSection(options?: {
   force?: boolean;
 }): Promise<void> {
   if (!sidebarRenderContext) return;
-  if (sidebarNoteEditState) {
-    const doc = sidebarRenderContext.body.ownerDocument;
-    if (doc) {
-      setSidebarNoteEditStatus(
-        doc,
-        getString("itempane-note-editing-save-or-cancel"),
-        undefined,
-        sidebarNoteEditState.noteKind,
-      );
-    }
+  for (const [editor, edit] of getSidebarEditors(sidebarRenderContext.body)) {
+    setSidebarNoteEditStatus(
+      editor,
+      getString("itempane-note-editing-save-or-cancel"),
+      undefined,
+      edit.noteKind,
+    );
     return;
   }
 
@@ -1013,7 +1040,15 @@ function renderItemPaneSection(
   handleOpenAIChat: (itemId: number) => Promise<void>,
   force = false,
 ): void {
-  // Host notifications must not replace an active editor, chat, or input draft.
+  // Cached tab selections can leave sidebarRenderContext pointing at another
+  // reader. Only an actual item change may replace an editor in this body.
+  if (
+    item &&
+    getSidebarEditors(body).some(([, edit]) => edit.itemId === item.id)
+  ) {
+    return;
+  }
+  // Host notifications must not replace an active chat or input draft.
   // Explicit refreshes and item changes can still rebuild the section.
   if (
     !force &&
@@ -1021,14 +1056,13 @@ function renderItemPaneSection(
     sidebarRenderContext?.body === body &&
     sidebarRenderContext.itemId === item.id &&
     body.childNodes.length > 0 &&
-    (isSidebarNoteEditing(item.id) ||
-      (currentChatState.itemId === item.id &&
-        (currentChatState.isChatting ||
-          sidebarHasQuickChat(body) ||
-          currentChatState.conversationHistory.length > 0 ||
-          !!body.querySelector<HTMLTextAreaElement>(
-            "#ai-butler-inline-chat textarea",
-          )?.value)))
+    currentChatState.itemId === item.id &&
+    (currentChatState.isChatting ||
+      sidebarHasQuickChat(body) ||
+      currentChatState.conversationHistory.length > 0 ||
+      !!body.querySelector<HTMLTextAreaElement>(
+        "#ai-butler-inline-chat textarea",
+      )?.value)
   ) {
     sidebarRenderContext = {
       body,
@@ -1075,7 +1109,6 @@ function renderItemPaneSection(
     }
     setSidebarContext(doc, null);
     sidebarRenderContext = null;
-    sidebarNoteEditState = null;
     const hint = doc.createElement("div");
     hint.className = "ai-butler-sidebar-empty";
     hint.textContent = getString("itempane-ai-no-item");
@@ -1090,10 +1123,6 @@ function renderItemPaneSection(
     itemId: item.id,
     handleOpenAIChat,
   };
-
-  if (sidebarNoteEditState && sidebarNoteEditState.itemId !== item.id) {
-    sidebarNoteEditState = null;
-  }
 
   // Questions are already persisted before preparation starts.
   if (currentChatState.itemId !== item.id) {
@@ -1470,6 +1499,10 @@ function canElementScrollVertically(
 }
 
 function cleanupSidebarWorkspace(body: HTMLElement): void {
+  for (const [editor] of getSidebarEditors(body)) {
+    sidebarNoteEdits.delete(editor);
+    resetSidebarNoteContentEditMode(editor);
+  }
   renderedSidebarTabs.delete(body);
   sidebarVisibilityKeys.delete(body);
   for (const operation of [activeQuickChatRequest, quickChatPdfLoad]) {
@@ -2866,7 +2899,11 @@ function renderNoteSection(
     e.stopPropagation();
     try {
       // 获取当前笔记的 Markdown 内容
-      const markdownContent = await getNoteMarkdownContent(item, noteKind);
+      const markdownContent = await getNoteMarkdownContent(
+        item,
+        noteContent,
+        noteKind,
+      );
       if (!markdownContent) {
         copyBtn.textContent = "❌";
         setTimeout(() => {
@@ -2942,9 +2979,9 @@ function renderNoteSection(
     }
 
     noteHeader.addEventListener("click", () => {
-      if (isSidebarNoteEditing(item.id)) {
+      if (sidebarNoteEdits.has(noteContent)) {
         setSidebarNoteEditStatus(
-          doc,
+          noteContent,
           getString("itempane-note-editing-save-or-cancel"),
           undefined,
           noteKind,
@@ -2981,7 +3018,13 @@ function renderNoteSection(
   }
   body.appendChild(noteSection);
 
-  updateSidebarNoteEditControls(doc, "missing", "", undefined, noteKind);
+  updateSidebarNoteEditControls(
+    noteContent,
+    "missing",
+    "",
+    undefined,
+    noteKind,
+  );
 
   // 异步加载笔记内容
   loadNoteContent(doc, item, noteContent, noteKind);
@@ -6300,13 +6343,15 @@ export function getSidebarMetadataSelectionKey(
 }
 
 function getSelectedMetadataBlockIndex(
-  doc: Document,
+  noteContent: HTMLElement,
   blockCount: number,
   kind: AiNoteKind = "summary",
 ): number {
-  const metadataSelector = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-selector", kind),
-  ) as HTMLSelectElement | null;
+  const metadataSelector = getNoteControl<HTMLSelectElement>(
+    noteContent,
+    "ai-butler-note-metadata-selector",
+    kind,
+  );
   const requested = Number(
     metadataSelector?.dataset.selectedIndex || metadataSelector?.value || "",
   );
@@ -6317,28 +6362,36 @@ function getSelectedMetadataBlockIndex(
 }
 
 function hideSidebarMetadataMenu(
-  doc: Document,
+  noteContent: HTMLElement,
   kind: AiNoteKind = "summary",
 ): void {
-  const menu = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-menu", kind),
-  ) as HTMLElement | null;
+  const menu = getNoteControl<HTMLElement>(
+    noteContent,
+    "ai-butler-note-metadata-menu",
+    kind,
+  );
   if (menu) menu.style.display = "none";
 }
 
 function hideSidebarMetadataPicker(
-  doc: Document,
+  noteContent: HTMLElement,
   kind: AiNoteKind = "summary",
 ): void {
-  const picker = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-picker", kind),
-  ) as HTMLElement | null;
-  const selector = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-selector", kind),
-  ) as HTMLSelectElement | null;
-  const menu = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-menu", kind),
-  ) as HTMLElement | null;
+  const picker = getNoteControl<HTMLElement>(
+    noteContent,
+    "ai-butler-note-metadata-picker",
+    kind,
+  );
+  const selector = getNoteControl<HTMLSelectElement>(
+    noteContent,
+    "ai-butler-note-metadata-selector",
+    kind,
+  );
+  const menu = getNoteControl<HTMLElement>(
+    noteContent,
+    "ai-butler-note-metadata-menu",
+    kind,
+  );
   if (selector) {
     selector.innerHTML = "";
     selector.onchange = null;
@@ -6363,15 +6416,17 @@ function getSummaryBlockShortLabel(
 }
 
 function updateSidebarMetadataButtonLabel(
-  doc: Document,
+  noteContent: HTMLElement,
   kind: AiNoteKind,
   selectedIndex: number,
   total: number,
   block: ReturnType<typeof LLMNoteMetadataService.parseSummaryBlocks>[number],
 ): void {
-  const button = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-button", kind),
-  ) as HTMLButtonElement | null;
+  const button = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-note-metadata-button",
+    kind,
+  );
   if (!button) return;
 
   button.textContent = getString("itempane-note-selector-label", {
@@ -6526,13 +6581,14 @@ async function startSidebarNoteEdit(
   noteContent: HTMLElement,
 ): Promise<void> {
   try {
-    if (sidebarNoteEditState?.isSaving) return;
+    if (sidebarNoteEdits.has(noteContent)) return;
 
     const noteKind = getNoteKindFromElement(noteContent);
     const resolvedNote = await resolveSidebarSummaryNote(item, noteKind);
+    if (!noteContent.isConnected || sidebarNoteEdits.has(noteContent)) return;
     if (!resolvedNote) {
       updateSidebarNoteEditControls(
-        doc,
+        noteContent,
         "missing",
         getString("itempane-note-no-editable-note"),
         undefined,
@@ -6547,7 +6603,11 @@ async function startSidebarNoteEdit(
     );
     const selectedBlockIndex =
       summaryBlocks.length > 0
-        ? getSelectedMetadataBlockIndex(doc, summaryBlocks.length, noteKind)
+        ? getSelectedMetadataBlockIndex(
+            noteContent,
+            summaryBlocks.length,
+            noteKind,
+          )
         : -1;
     const selectedBlock =
       selectedBlockIndex >= 0 ? summaryBlocks[selectedBlockIndex] : null;
@@ -6556,7 +6616,7 @@ async function startSidebarNoteEdit(
     );
     const safeEditableHtml = normalizeHtmlFragmentForXhtml(doc, editableHtml);
 
-    sidebarNoteEditState = {
+    sidebarNoteEdits.set(noteContent, {
       itemId: item.id,
       noteId: resolvedNote.note.id,
       noteKind,
@@ -6567,7 +6627,7 @@ async function startSidebarNoteEdit(
         (resolvedNote.note as any).dateModified || "",
       ),
       isSaving: false,
-    };
+    });
 
     noteContent.innerHTML = safeEditableHtml || "<p><br/></p>";
     noteContent.contentEditable = "true";
@@ -6578,7 +6638,7 @@ async function startSidebarNoteEdit(
     noteContent.style.borderRadius = "4px";
     noteContent.style.minHeight = "100%";
     updateSidebarNoteEditControls(
-      doc,
+      noteContent,
       "editing",
       getString("itempane-note-editing"),
       undefined,
@@ -6593,7 +6653,7 @@ async function startSidebarNoteEdit(
   } catch (err: any) {
     ztoolkit.log("[AI-Butler] 进入侧边栏笔记编辑失败:", err);
     updateSidebarNoteEditControls(
-      doc,
+      noteContent,
       "preview",
       getString("itempane-note-edit-failed", {
         args: { message: String(err?.message || err) },
@@ -6609,13 +6669,13 @@ async function saveSidebarNoteEdit(
   item: Zotero.Item,
   noteContent: HTMLElement,
 ): Promise<void> {
-  const editState = sidebarNoteEditState;
+  const editState = sidebarNoteEdits.get(noteContent);
   if (!editState || editState.itemId !== item.id || editState.isSaving) return;
   const noteKind = editState.noteKind;
 
   editState.isSaving = true;
   updateSidebarNoteEditControls(
-    doc,
+    noteContent,
     "saving",
     getString("itempane-note-saving"),
     undefined,
@@ -6669,7 +6729,7 @@ async function saveSidebarNoteEdit(
 
     if (finishSidebarNoteEdit(noteContent, editState)) return;
     updateSidebarNoteEditControls(
-      doc,
+      noteContent,
       "preview",
       getString("itempane-note-saved"),
       "#4caf50",
@@ -6678,21 +6738,21 @@ async function saveSidebarNoteEdit(
     noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
     await loadNoteContent(doc, item, noteContent, noteKind);
     setSidebarNoteEditStatus(
-      doc,
+      noteContent,
       getString("itempane-note-saved"),
       "#4caf50",
       noteKind,
     );
     setTimeout(() => {
-      if (!isSidebarNoteEditing(item.id)) {
-        setSidebarNoteEditStatus(doc, "", undefined, noteKind);
+      if (!sidebarNoteEdits.has(noteContent)) {
+        setSidebarNoteEditStatus(noteContent, "", undefined, noteKind);
       }
     }, 1500);
   } catch (err: any) {
     ztoolkit.log("[AI-Butler] 保存侧边栏笔记失败:", err);
     editState.isSaving = false;
     updateSidebarNoteEditControls(
-      doc,
+      noteContent,
       "editing",
       err?.message || getString("itempane-note-save-failed"),
       "#d32f2f",
@@ -6706,13 +6766,13 @@ function cancelSidebarNoteEdit(
   item: Zotero.Item,
   noteContent: HTMLElement,
 ): void {
-  const editState = sidebarNoteEditState;
+  const editState = sidebarNoteEdits.get(noteContent);
   if (!editState || editState.itemId !== item.id || editState.isSaving) return;
   const noteKind = editState.noteKind;
 
   if (finishSidebarNoteEdit(noteContent, editState)) return;
   updateSidebarNoteEditControls(
-    doc,
+    noteContent,
     "preview",
     getString("itempane-note-cancelled"),
     undefined,
@@ -6727,9 +6787,9 @@ async function deleteSidebarSummaryBlock(
   item: Zotero.Item,
   noteContent: HTMLElement,
 ): Promise<void> {
-  if (isSidebarNoteEditing(item.id)) {
+  if (sidebarNoteEdits.has(noteContent)) {
     setSidebarNoteEditStatus(
-      doc,
+      noteContent,
       getString("itempane-note-editing-cannot-delete"),
       "#d32f2f",
       getNoteKindFromElement(noteContent),
@@ -6742,7 +6802,7 @@ async function deleteSidebarSummaryBlock(
     const resolvedNote = await resolveSidebarSummaryNote(item, noteKind);
     if (!resolvedNote) {
       updateSidebarNoteEditControls(
-        doc,
+        noteContent,
         "missing",
         getString("itempane-note-no-deletable-note"),
         undefined,
@@ -6756,7 +6816,7 @@ async function deleteSidebarSummaryBlock(
     );
     if (summaryBlocks.length === 0) {
       updateSidebarNoteEditControls(
-        doc,
+        noteContent,
         "missing",
         getString("itempane-note-no-deletable-summary"),
         undefined,
@@ -6766,7 +6826,7 @@ async function deleteSidebarSummaryBlock(
     }
 
     const selectedBlockIndex = getSelectedMetadataBlockIndex(
-      doc,
+      noteContent,
       summaryBlocks.length,
       noteKind,
     );
@@ -6802,11 +6862,11 @@ async function deleteSidebarSummaryBlock(
     );
     if (!LLMNoteMetadataService.hasSummaryBlocks(nextHtml)) {
       await (latestNote as any).eraseTx?.();
-      hideSidebarMetadataPicker(doc, noteKind);
+      hideSidebarMetadataPicker(noteContent, noteKind);
       noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
       await loadNoteContent(doc, item, noteContent, noteKind);
       setSidebarNoteEditStatus(
-        doc,
+        noteContent,
         getString("itempane-note-deleted-kind", {
           args: { kind: getSidebarNoteKindLabel(noteKind) },
         }),
@@ -6822,9 +6882,11 @@ async function deleteSidebarSummaryBlock(
     const remainingCount = getDisplaySummaryBlocks(
       LLMNoteMetadataService.parseSummaryBlocks(nextHtml),
     ).length;
-    const selector = doc.getElementById(
-      getSidebarNoteElementId("ai-butler-note-metadata-selector", noteKind),
-    ) as HTMLSelectElement | null;
+    const selector = getNoteControl<HTMLSelectElement>(
+      noteContent,
+      "ai-butler-note-metadata-selector",
+      noteKind,
+    );
     if (selector) {
       selector.dataset.selectedIndex = String(
         Math.min(selectedBlockIndex, Math.max(0, remainingCount - 1)),
@@ -6834,7 +6896,7 @@ async function deleteSidebarSummaryBlock(
     noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
     await loadNoteContent(doc, item, noteContent, noteKind);
     setSidebarNoteEditStatus(
-      doc,
+      noteContent,
       getString("itempane-note-deleted-current-summary"),
       "#4caf50",
       noteKind,
@@ -6842,7 +6904,7 @@ async function deleteSidebarSummaryBlock(
   } catch (err: any) {
     ztoolkit.log("[AI-Butler] 删除侧边栏总结失败:", err);
     updateSidebarNoteEditControls(
-      doc,
+      noteContent,
       "preview",
       err?.message || getString("itempane-note-delete-failed"),
       "#d32f2f",
@@ -6861,9 +6923,9 @@ async function loadNoteContent(
   noteKind: AiNoteKind = "summary",
 ): Promise<void> {
   try {
-    if (isSidebarNoteEditing(item.id)) {
+    if (sidebarNoteEdits.has(noteContent)) {
       setSidebarNoteEditStatus(
-        doc,
+        noteContent,
         getString("itempane-note-editing-skip-refresh"),
         undefined,
         noteKind,
@@ -6875,21 +6937,33 @@ async function loadNoteContent(
     let aiNoteContent = "";
     const resolvedNote = await resolveSidebarSummaryNote(item, noteKind);
 
-    if (!noteContent.isConnected || isSidebarNoteEditing(item.id)) return;
+    if (!noteContent.isConnected || sidebarNoteEdits.has(noteContent)) return;
 
     if (!resolvedNote) {
-      hideSidebarMetadataPicker(doc, noteKind);
+      hideSidebarMetadataPicker(noteContent, noteKind);
       noteContent.innerHTML = `
         <div style="text-align: center; color: #9e9e9e; padding: 16px;">
           <div style="font-size: 24px; margin-bottom: 8px;">📄</div>
           <div>${getString("itempane-note-empty-kind", { args: { kind: getSidebarNoteKindLabel(noteKind) } })}</div>
         </div>
       `;
-      updateSidebarNoteEditControls(doc, "missing", "", undefined, noteKind);
+      updateSidebarNoteEditControls(
+        noteContent,
+        "missing",
+        "",
+        undefined,
+        noteKind,
+      );
       return;
     }
 
-    updateSidebarNoteEditControls(doc, "preview", "", undefined, noteKind);
+    updateSidebarNoteEditControls(
+      noteContent,
+      "preview",
+      "",
+      undefined,
+      noteKind,
+    );
     let rawNoteHtml: string = resolvedNote.rawHtml;
     const guardedNoteHtml = addZoteroNoteOverflowGuards(rawNoteHtml);
     if (guardedNoteHtml !== rawNoteHtml) {
@@ -6901,7 +6975,7 @@ async function loadNoteContent(
         ztoolkit.log("[AI-Butler] 修复 AI 笔记溢出样式失败:", error);
       }
     }
-    if (!noteContent.isConnected || isSidebarNoteEditing(item.id)) return;
+    if (!noteContent.isConnected || sidebarNoteEdits.has(noteContent)) return;
     const summaryBlocks = getDisplaySummaryBlocks(
       LLMNoteMetadataService.parseSummaryBlocks(rawNoteHtml),
     );
@@ -6909,16 +6983,22 @@ async function loadNoteContent(
       summaryBlocks,
       getSavedSidebarSummaryBlockId(item.id, resolvedNote.note.id, noteKind),
     );
-    const metadataSelector = doc.getElementById(
-      getSidebarNoteElementId("ai-butler-note-metadata-selector", noteKind),
-    ) as HTMLSelectElement | null;
+    const metadataSelector = getNoteControl<HTMLSelectElement>(
+      noteContent,
+      "ai-butler-note-metadata-selector",
+      noteKind,
+    );
     if (metadataSelector && summaryBlocks.length > 0) {
-      const metadataPicker = doc.getElementById(
-        getSidebarNoteElementId("ai-butler-note-metadata-picker", noteKind),
-      ) as HTMLElement | null;
-      const metadataMenu = doc.getElementById(
-        getSidebarNoteElementId("ai-butler-note-metadata-menu", noteKind),
-      ) as HTMLElement | null;
+      const metadataPicker = getNoteControl<HTMLElement>(
+        noteContent,
+        "ai-butler-note-metadata-picker",
+        noteKind,
+      );
+      const metadataMenu = getNoteControl<HTMLElement>(
+        noteContent,
+        "ai-butler-note-metadata-menu",
+        noteKind,
+      );
       const requested = Number(metadataSelector.dataset.selectedIndex || "");
       if (
         Number.isInteger(requested) &&
@@ -6935,11 +7015,11 @@ async function loadNoteContent(
       }
 
       const selectSummaryBlock = (index: number) => {
-        if (isSidebarNoteEditing(item.id)) {
+        if (sidebarNoteEdits.has(noteContent)) {
           metadataSelector.value =
             metadataSelector.dataset.selectedIndex || metadataSelector.value;
           setSidebarNoteEditStatus(
-            doc,
+            noteContent,
             getString("itempane-note-editing-cannot-switch-model"),
             undefined,
             noteKind,
@@ -6956,26 +7036,16 @@ async function loadNoteContent(
           noteKind,
           selected.blockId,
         );
-        hideSidebarMetadataMenu(doc, noteKind);
+        hideSidebarMetadataMenu(noteContent, noteKind);
         updateSidebarMetadataButtonLabel(
-          doc,
+          noteContent,
           noteKind,
           index,
           summaryBlocks.length,
           selected,
         );
-        const contentEl = doc.getElementById(
-          getSidebarNoteElementId("ai-butler-note-content", noteKind),
-        ) as HTMLElement | null;
-        if (contentEl) {
-          contentEl.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-note-switching-model")}</div>`;
-          void loadNoteContent(
-            doc,
-            item,
-            contentEl,
-            getNoteKindFromElement(contentEl),
-          );
-        }
+        noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-note-switching-model")}</div>`;
+        void loadNoteContent(doc, item, noteContent, noteKind);
       };
 
       summaryBlocks.forEach((block, index) => {
@@ -7047,7 +7117,7 @@ async function loadNoteContent(
         metadataPicker.style.display = "inline-flex";
       }
       updateSidebarMetadataButtonLabel(
-        doc,
+        noteContent,
         noteKind,
         selectedBlockIndex,
         summaryBlocks.length,
@@ -7060,7 +7130,7 @@ async function loadNoteContent(
         summaryBlocks[selectedBlockIndex].blockId,
       );
     } else {
-      hideSidebarMetadataPicker(doc, noteKind);
+      hideSidebarMetadataPicker(noteContent, noteKind);
     }
 
     aiNoteContent =
@@ -7075,7 +7145,7 @@ async function loadNoteContent(
     const katexCss = await themeManager.loadKatexCss();
     const adaptedCss = themeManager.adaptCssForSidebar(themeCss);
 
-    if (!noteContent.isConnected || isSidebarNoteEditing(item.id)) return;
+    if (!noteContent.isConnected || sidebarNoteEdits.has(noteContent)) return;
 
     // 注入样式
     let styleEl = doc.getElementById(
@@ -7981,6 +8051,7 @@ function openImageOverlayFallback(doc: Document, imageDataUri: string): void {
  */
 async function getNoteMarkdownContent(
   item: Zotero.Item,
+  noteContent: HTMLElement,
   noteKind: AiNoteKind = "summary",
 ): Promise<string | null> {
   try {
@@ -7989,13 +8060,16 @@ async function getNoteMarkdownContent(
       return null;
     }
 
-    const doc = Zotero.getMainWindow().document;
     const summaryBlocks = LLMNoteMetadataService.parseSummaryBlocks(
       resolvedNote.rawHtml,
     );
     const selectedBlockIndex =
       summaryBlocks.length > 0
-        ? getSelectedMetadataBlockIndex(doc, summaryBlocks.length, noteKind)
+        ? getSelectedMetadataBlockIndex(
+            noteContent,
+            summaryBlocks.length,
+            noteKind,
+          )
         : -1;
     const selectedBlock =
       selectedBlockIndex >= 0 ? summaryBlocks[selectedBlockIndex] : null;

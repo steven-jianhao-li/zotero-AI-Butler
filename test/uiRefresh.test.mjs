@@ -282,13 +282,17 @@ function sidebarFixture(editing, chatting = false) {
 export { renderItemPaneSection };
 export function setFixture(body, item) {
   sidebarRenderContext = { body, item, itemId: item.id, handleOpenAIChat: async () => {} };
-  sidebarNoteEditState = ${editing ? "{ itemId: item.id }" : "null"};
+  if (${editing}) sidebarNoteEdits.set(body.editor, { itemId: item.id });
   currentChatState.itemId = item.id;
   currentChatState.isChatting = ${chatting};
 }`,
   );
   // A destructive render clears innerHTML before looking for the document.
   const body = {
+    editor: { dataset: {}, style: {} },
+    contains(node) {
+      return node === this.editor;
+    },
     innerHTML: "unsaved draft",
     get childNodes() {
       return this.innerHTML ? [{}] : [];

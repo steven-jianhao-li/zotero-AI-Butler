@@ -255,6 +255,7 @@ type SidebarNoteEditState = {
   originalRawHtml: string;
   originalDateModified: string;
   isSaving: boolean;
+  rebuildAfterEdit?: boolean;
 };
 
 let sidebarAutoRefreshBound = false;
@@ -280,13 +281,14 @@ type SidebarTabDefinition = {
 type RenderedSidebarTabs = {
   orderKey: string;
   reorder: (tabs: SidebarTabDefinition[]) => void;
+  rebuild: () => void;
 };
 
 // Live tab bars (item pane and every open reader), so order-only changes can
 // be applied in place without rebuilding panels or dropping chat drafts.
-const renderedSidebarTabs = new Map<HTMLElement, RenderedSidebarTabs>();
+const renderedSidebarTabs = new Map<Element, RenderedSidebarTabs>();
 // Module visibility each sidebar was last built with.
-const sidebarVisibilityKeys = new WeakMap<HTMLElement, string>();
+const sidebarVisibilityKeys = new WeakMap<Element, string>();
 // Zotero's per-section refresh hooks from onInit, one per open item pane.
 const sidebarSectionRefreshers = new Map<HTMLElement, () => Promise<unknown>>();
 
@@ -436,6 +438,31 @@ function resetSidebarNoteContentEditMode(noteContent: HTMLElement): void {
   noteContent.style.background = "";
   noteContent.style.borderRadius = "";
   noteContent.style.minHeight = "";
+}
+
+// A blocked settings save has already written the prefs. Apply it when the
+// editor closes. Return true when the old preview no longer needs updating.
+function finishSidebarNoteEdit(
+  noteContent: HTMLElement,
+  editState: SidebarNoteEditState,
+): boolean {
+  if (sidebarNoteEditState !== editState) return true;
+  sidebarNoteEditState = null;
+  resetSidebarNoteContentEditMode(noteContent);
+  if (!noteContent.isConnected) return true;
+  if (!editState.rebuildAfterEdit) return false;
+
+  const body = noteContent.closest(".ai-butler-sidebar-shell")?.parentElement;
+  const rendered = body && renderedSidebarTabs.get(body);
+  if (!rendered) return false;
+  try {
+    rendered.rebuild();
+  } catch (error) {
+    // The note was already saved or cancelled. Report layout errors separately.
+    ztoolkit.log("[AI-Butler] 应用延迟的侧栏设置失败:", error);
+    return !noteContent.isConnected;
+  }
+  return true;
 }
 
 function stopSidebarEditEvent(event: Event): void {
@@ -888,6 +915,10 @@ export async function applySidebarSettingsChange(options: {
   reorderRenderedSidebarTabs();
   refreshStaleSidebarSections(sidebarRenderContext?.body);
   if (options.rebuild) {
+    if (sidebarNoteEditState) {
+      sidebarNoteEditState.rebuildAfterEdit = true;
+      return;
+    }
     await refreshCurrentItemPaneSection({ force: true });
   }
 }
@@ -1260,6 +1291,7 @@ function renderItemPaneSection(
 
   renderedSidebarTabs.set(body, {
     orderKey: getSidebarTabOrderKey(tabs),
+    rebuild: () => renderItemPaneSection(body, item, handleOpenAIChat, true),
     reorder: (nextTabs) =>
       reorderSidebarTabBar(
         nextTabs,
@@ -6635,8 +6667,7 @@ async function saveSidebarNoteEdit(
     (latestNote as any).setNote(nextHtml);
     await (latestNote as any).saveTx();
 
-    sidebarNoteEditState = null;
-    resetSidebarNoteContentEditMode(noteContent);
+    if (finishSidebarNoteEdit(noteContent, editState)) return;
     updateSidebarNoteEditControls(
       doc,
       "preview",
@@ -6679,8 +6710,7 @@ function cancelSidebarNoteEdit(
   if (!editState || editState.itemId !== item.id || editState.isSaving) return;
   const noteKind = editState.noteKind;
 
-  sidebarNoteEditState = null;
-  resetSidebarNoteContentEditMode(noteContent);
+  if (finishSidebarNoteEdit(noteContent, editState)) return;
   updateSidebarNoteEditControls(
     doc,
     "preview",

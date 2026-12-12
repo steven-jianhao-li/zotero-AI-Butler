@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { setImmediate } from "node:timers";
 import { URL } from "node:url";
 import vm from "node:vm";
 import { transformSync } from "esbuild";
@@ -493,12 +494,22 @@ function registeredSection() {
   let hooks;
   let observer;
   const lookups = [];
-  const timers = [];
+  const timers = new Map();
+  let timerId = 0;
+  const flushTimers = () => {
+    for (const [id, callback] of [...timers]) {
+      if (timers.delete(id)) callback();
+    }
+  };
   const win = { Zotero_Tabs: { selectedID: "current" } };
   const fixture = sidebarFixture(
     { sidebarModuleVisibility: visibility() },
     {
-      setTimeout: (callback) => timers.push(callback),
+      setTimeout: (callback) => {
+        timers.set(++timerId, callback);
+        return timerId;
+      },
+      clearTimeout: (id) => timers.delete(id),
       Zotero: {
         Notifier: {
           registerObserver(value) {
@@ -548,7 +559,7 @@ function registeredSection() {
   const select = (tabID) => {
     win.Zotero_Tabs.selectedID = tabID;
     observer?.notify("select", "tab", [tabID]);
-    for (const timer of timers.splice(0)) timer();
+    flushTimers();
   };
   return {
     ...fixture,
@@ -556,6 +567,7 @@ function registeredSection() {
     open,
     select,
     lookups,
+    flushTimers,
     observing: () => !!observer,
   };
 }
@@ -626,14 +638,74 @@ test("A → B → A targets cached A and queues B even if B rendered last", asyn
   assert.equal(a.refreshes(), 1);
 });
 
-test("a debounced task refresh cannot spill over to a different paper", () => {
+function recordRefreshQueries(view) {
+  const queries = [];
+  view.body.querySelector = (selector) => {
+    queries.push(selector);
+    return null;
+  };
+  return queries;
+}
+
+test("switching away during debounce refreshes only the original paper on return", async () => {
   const { sidebar, open, select, lookups } = registeredSection();
-  open("A", 1);
-  open("B", 2);
+  const targets = recordRefreshQueries(open("A", 1));
+  const other = recordRefreshQueries(open("B", 2));
   select("A");
   sidebar.scheduleSidebarRefresh("summary", 1);
   select("B");
   assert.deepEqual(lookups, []);
+  sidebar.scheduleSidebarRefresh("table", 2);
+  select("A");
+  await new Promise(setImmediate);
+  assert.deepEqual(lookups, [1]);
+  assert.deepEqual(targets, ["#ai-butler-note-content"]);
+  select("B");
+  await new Promise(setImmediate);
+  assert.deepEqual(other, ["#ai-butler-table-content"]);
+  select("A");
+  await new Promise(setImmediate);
+  assert.deepEqual(lookups, [1, 2]);
+  assert.equal(targets.length, 1);
+});
+
+test("a tab switch during the item lookup leaves the refresh pending", async () => {
+  const { sidebar, open, select, flushTimers } = registeredSection();
+  const targets = recordRefreshQueries(open("A", 1));
+  open("B", 2);
+  select("A");
+  sidebar.scheduleSidebarRefresh("deepRead", 1);
+  flushTimers();
+  select("B");
+  await new Promise(setImmediate);
+  assert.deepEqual(targets, []);
+  select("A");
+  await new Promise(setImmediate);
+  assert.deepEqual(targets, ["#ai-butler-note-content-deepRead"]);
+});
+
+test("background completions coalesce independently for every cached view of the paper", async () => {
+  const { sidebar, open, select, lookups, hooks } = registeredSection();
+  const library = recordRefreshQueries(open("zotero-pane", 1));
+  const reader = recordRefreshQueries(open("A", 1));
+  const closed = open("C", 1);
+  open("B", 2);
+  select("B");
+  sidebar.scheduleSidebarRefresh("summary", 1);
+  sidebar.scheduleSidebarRefresh("summary", 1);
+  sidebar.scheduleSidebarRefresh("mindmap", 1);
+  hooks.onDestroy({ body: closed.body });
+  select("C");
+  assert.deepEqual(lookups, []);
+  const expected = ["#ai-butler-note-content", "#ai-butler-mindmap-container"];
+  select("A");
+  await new Promise(setImmediate);
+  assert.deepEqual(reader, expected);
+  assert.deepEqual(library, []);
+  select("zotero-pane");
+  await new Promise(setImmediate);
+  assert.deepEqual(library, expected);
+  assert.deepEqual(lookups, [1, 1]);
 });
 
 test("returning to a cached library retries only a still-stale section", async () => {

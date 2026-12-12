@@ -235,6 +235,8 @@ type SidebarRenderContext = {
   itemId: number;
   handleOpenAIChat: (itemId: number) => Promise<void>;
   visibilityKey: string;
+  pendingTargets?: Set<SidebarAutoRefreshTarget>;
+  refreshTimer?: ReturnType<typeof setTimeout>;
 };
 const sidebarContexts = new Map<Element, SidebarRenderContext>();
 
@@ -256,11 +258,8 @@ type SidebarNoteEditState = {
 };
 
 let sidebarAutoRefreshBound = false;
-let sidebarRefreshTimer: ReturnType<typeof setTimeout> | undefined;
-let pendingSidebarContext: SidebarRenderContext | undefined;
 // The library and multiple readers (even for the same item) share a document.
 const sidebarNoteEdits = new Map<HTMLElement, SidebarNoteEditState>();
-const pendingSidebarRefreshTargets = new Set<SidebarAutoRefreshTarget>();
 const sidebarNoteEditEventCleanups = new WeakMap<HTMLElement, () => void>();
 const sidebarWorkspaceLayoutCleanups = new WeakMap<HTMLElement, () => void>();
 const sidebarWorkspaceMenuCleanups = new WeakMap<HTMLElement, () => void>();
@@ -767,34 +766,30 @@ function scheduleSidebarRefresh(
   target: SidebarAutoRefreshTarget,
   itemId: number,
 ): void {
-  const context = getSelectedSidebarContext();
-  if (!context || context.itemId !== itemId) return;
-  if (pendingSidebarContext !== context) {
-    pendingSidebarRefreshTargets.clear();
-    pendingSidebarContext = context;
+  // The library and reader may show the same item. Each needs its own update.
+  for (const context of sidebarContexts.values()) {
+    if (context.itemId !== itemId || !context.body.isConnected) continue;
+    (context.pendingTargets ??= new Set()).add(target);
+    if (context.refreshTimer !== undefined) clearTimeout(context.refreshTimer);
+    context.refreshTimer = setTimeout(() => {
+      context.refreshTimer = undefined;
+      flushSidebarRefresh(context);
+    }, 500);
   }
-  pendingSidebarRefreshTargets.add(target);
-  if (sidebarRefreshTimer) {
-    clearTimeout(sidebarRefreshTimer);
-  }
-  // Debounce: allow Zotero to finish saving notes/attachments
-  sidebarRefreshTimer = setTimeout(() => {
-    void runSidebarRefresh().catch((e) => {
-      ztoolkit.log("[AI-Butler] Sidebar auto-refresh failed:", e);
-    });
-  }, 500);
 }
 
-async function runSidebarRefresh(): Promise<void> {
-  const targets = Array.from(pendingSidebarRefreshTargets);
-  pendingSidebarRefreshTargets.clear();
-  const sidebarContext = pendingSidebarContext;
-  pendingSidebarContext = undefined;
-  sidebarRefreshTimer = undefined;
-  if (!sidebarContext || sidebarContext !== getSelectedSidebarContext()) return;
+function flushSidebarRefresh(context: SidebarRenderContext): void {
+  if (!context.pendingTargets || context.refreshTimer !== undefined) return;
+  if (context !== getSelectedSidebarContext()) return;
+  void runSidebarRefresh(context).catch((error) => {
+    ztoolkit.log("[AI-Butler] Sidebar auto-refresh failed:", error);
+  });
+}
+
+async function runSidebarRefresh(
+  sidebarContext: SidebarRenderContext,
+): Promise<void> {
   const { body, itemId } = sidebarContext;
-  const doc = body.ownerDocument;
-  if (!doc) return;
 
   let item: Zotero.Item = sidebarContext.item;
   try {
@@ -806,11 +801,31 @@ async function runSidebarRefresh(): Promise<void> {
     // ignore and use cached item instance
   }
 
-  if (sidebarContext !== getSelectedSidebarContext()) return;
+  // Keep the work pending if the user switched tabs during the lookup.
+  const { pendingTargets } = sidebarContext;
+  if (
+    !pendingTargets ||
+    sidebarContext.refreshTimer !== undefined ||
+    sidebarContext !== getSelectedSidebarContext()
+  )
+    return;
+  sidebarContext.pendingTargets = undefined;
+  for (const target of pendingTargets) {
+    if (sidebarContexts.get(body) !== sidebarContext) return;
+    await refreshSidebarTarget(body, item, target);
+  }
+}
 
-  if (targets.includes("summary")) {
+async function refreshSidebarTarget(
+  body: HTMLElement,
+  item: Zotero.Item,
+  target: SidebarAutoRefreshTarget,
+): Promise<void> {
+  const doc = body.ownerDocument;
+  if (!doc) return;
+  if (target === "summary" || target === "deepRead") {
     const noteContent = body.querySelector<HTMLElement>(
-      "#ai-butler-note-content",
+      `#${getSidebarNoteElementId("ai-butler-note-content", target)}`,
     );
     if (noteContent) {
       if (sidebarNoteEdits.has(noteContent)) {
@@ -818,35 +833,16 @@ async function runSidebarRefresh(): Promise<void> {
           noteContent,
           getString("itempane-note-editing-skip-auto-refresh"),
           undefined,
-          "summary",
+          target,
         );
       } else {
         noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
-        await loadNoteContent(doc, item, noteContent, "summary");
+        await loadNoteContent(doc, item, noteContent, target);
       }
     }
   }
 
-  if (targets.includes("deepRead")) {
-    const noteContent = body.querySelector<HTMLElement>(
-      "#ai-butler-note-content-deepRead",
-    );
-    if (noteContent) {
-      if (sidebarNoteEdits.has(noteContent)) {
-        setSidebarNoteEditStatus(
-          noteContent,
-          getString("itempane-note-editing-skip-auto-refresh"),
-          undefined,
-          "deepRead",
-        );
-      } else {
-        noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
-        await loadNoteContent(doc, item, noteContent, "deepRead");
-      }
-    }
-  }
-
-  if (targets.includes("imageSummary")) {
+  if (target === "imageSummary") {
     const imageContainer = body.querySelector<HTMLElement>(
       "#ai-butler-image-container",
     );
@@ -859,7 +855,7 @@ async function runSidebarRefresh(): Promise<void> {
     }
   }
 
-  if (targets.includes("mindmap")) {
+  if (target === "mindmap") {
     const mindmapContainer = body.querySelector<HTMLElement>(
       "#ai-butler-mindmap-container",
     );
@@ -869,7 +865,7 @@ async function runSidebarRefresh(): Promise<void> {
     }
   }
 
-  if (targets.includes("table")) {
+  if (target === "table") {
     const tableContent = body.querySelector<HTMLElement>(
       "#ai-butler-table-content",
     );
@@ -1538,6 +1534,8 @@ function cleanupSidebarWorkspace(body: HTMLElement): void {
     resetSidebarNoteContentEditMode(editor);
   }
   renderedSidebarTabs.delete(body);
+  const context = sidebarContexts.get(body);
+  if (context?.refreshTimer !== undefined) clearTimeout(context.refreshTimer);
   sidebarContexts.delete(body);
   disposeSidebarChat(body);
   const previousLayoutCleanup = sidebarWorkspaceLayoutCleanups.get(body);
@@ -1983,6 +1981,7 @@ function observeSidebarTabSelection(): void {
             getSidebarTabVisibilityKey(getSidebarModuleVisibility())
           ) {
             void sidebarChats.get(current.body)?.sync();
+            flushSidebarRefresh(current);
             return;
           }
           const refresh = sidebarSectionRefreshers.get(current.body);

@@ -766,6 +766,7 @@ provider-test-success-detail = Mode: { $mode }
 
     --- Raw response ---
     { $rawResponse }
+provider-test-incomplete-response = The model responded, but its text reply was incomplete ({ $reason }).
 provider-error-timeout = Timeout: request exceeded { $ms } ms
 provider-error-first-response-timeout = Timeout: no response data received within { $ms } ms
 provider-error-idle-timeout = Timeout: no new response data for { $ms } ms

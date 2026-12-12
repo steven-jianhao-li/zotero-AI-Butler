@@ -1,8 +1,44 @@
 import { expect } from "chai";
 import { GeminiProvider } from "../src/modules/llmproviders/GeminiProvider";
+import { APITestError } from "../src/modules/llmproviders/types";
 
-describe("Gemini default requests (#464)", function () {
-  it("uses the same Flash model and supported parameters for summaries, chat, PDFs and the connection test", async function () {
+describe("Gemini default requests (#464, #474)", function () {
+  it("does not report a successful connection test for a truncated or thought-only reply", async function () {
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const previous = globals.Zotero;
+    try {
+      for (const finishReason of ["MAX_TOKENS", "STOP"]) {
+        const parts = [{ text: "Checking", thought: true }, { text: "" }];
+        const response = JSON.stringify({
+          candidates: [{ finishReason, content: { parts } }],
+        });
+        globals.Zotero = {
+          HTTP: { request: async () => ({ status: 200, response }) },
+        };
+        let failure: unknown;
+        try {
+          await new GeminiProvider().testConnection({
+            apiKey: "fixture",
+            apiUrl: "https://example.invalid",
+            model: "gemini-4-hydrogen",
+          });
+        } catch (error) {
+          failure = error;
+        }
+        expect(failure).to.be.instanceOf(APITestError);
+        expect((failure as APITestError).details).to.include({
+          statusCode: 200,
+          errorName: finishReason === "STOP" ? "empty_output" : finishReason,
+          responseBody: response,
+        });
+      }
+    } finally {
+      if (previous === undefined) delete globals.Zotero;
+      else globals.Zotero = previous;
+    }
+  });
+
+  it("uses Flash by default and respects model-specific generation and connection test limits", async function () {
     const globals = globalThis as unknown as Record<string, unknown>;
     const previous = {
       Zotero: globals.Zotero,
@@ -80,6 +116,16 @@ describe("Gemini default requests (#464)", function () {
         temperature: 0.7,
         topP: 0.9,
         maxOutputTokens: 2048,
+      });
+
+      await provider.testConnection({
+        ...options,
+        model: "gemini-4-hydrogen",
+        maxTokens: undefined,
+        vendorOptions: { connectionTestMode: "pdf-base64" },
+      });
+      expect(requests.at(-1)?.generationConfig).to.deep.equal({
+        maxOutputTokens: 1024,
       });
     } finally {
       for (const [key, original] of Object.entries(previous)) {

@@ -766,6 +766,7 @@ provider-test-success-detail = Mode: { $mode }
 
     --- 原始响应 ---
     { $rawResponse }
+provider-test-incomplete-response = 已连接到模型，但未收到完整的文本回复（{ $reason }）。
 provider-error-timeout = Timeout: 请求超过 { $ms } ms
 provider-error-first-response-timeout = Timeout: 等待首个响应数据超过 { $ms } ms
 provider-error-idle-timeout = Timeout: 连续 { $ms } ms 未收到新的响应数据

@@ -37,6 +37,9 @@ const prefs = {
   "extensions.zotero.dataDir": library,
   "extensions.zotero.useDataDir": true,
   "extensions.zotero.firstRun.skipFirefoxProfileAccessCheck": true,
+  // Each run gets a fresh profile. Skip Zotero's browser welcome page and in-app tips.
+  "extensions.zotero.firstRun2": false,
+  "extensions.zotero.firstRunGuidance": false,
   "extensions.zotero.aiButler.onboardingTutorialSeenVersion": "1",
   "extensions.zotero.aiButler.autoScan": false,
   "extensions.zotero.aiButler.noteExportEnabled": false,

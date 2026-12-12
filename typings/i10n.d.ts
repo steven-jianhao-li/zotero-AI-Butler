@@ -624,6 +624,7 @@ export type FluentMessageId =
   | 'itempane-note-save-summary-tooltip'
   | 'itempane-note-saved'
   | 'itempane-note-saving'
+  | 'itempane-note-selection-changed'
   | 'itempane-note-selector-label'
   | 'itempane-note-stale-error'
   | 'itempane-note-switching-model'

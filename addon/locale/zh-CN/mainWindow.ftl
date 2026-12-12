@@ -705,6 +705,7 @@ itempane-note-editing-cannot-delete = 编辑中，不能删除模型总结。
 itempane-note-edit-failed = 编辑失败: { $message }
 itempane-note-saving = 保存中...
 itempane-note-stale-error = 当前 AI 总结 / AI 精读已在其他地方更新，请复制草稿后刷新再编辑。
+itempane-note-selection-changed = 所选笔记版本已变化。请核对刷新后的预览，再试一次。
 itempane-note-saved = 已保存
 itempane-note-save-failed = 保存失败
 itempane-note-cancelled = 已取消

@@ -113,6 +113,10 @@ class Element {
     this.listeners.set(type, handler);
   }
 
+  removeEventListener(type, handler) {
+    if (this.listeners.get(type) === handler) this.listeners.delete(type);
+  }
+
   async click() {
     if (!this.disabled) await this.listeners.get("click")?.();
   }
@@ -127,8 +131,9 @@ const doc = {
 function sidebar(imports = {}, globals = {}) {
   return load(
     `${sidebarSource}
-export { getAvailableSidebarTabs, renderSidebarTabPanel, createQuickChatPairActions, renderChatArea, renderQuickChatAnswer, resetQuickChatState };
-export const getState = () => currentChatState;
+export { getAvailableSidebarTabs, renderSidebarTabPanel, createQuickChatPairActions, renderChatArea, renderQuickChatAnswer, cleanupSidebarWorkspace, sidebarContexts };
+export const getState = (panel) => sidebarChats.get(panel)?.state;
+export const syncChat = (panel) => sidebarChats.get(panel)?.sync();
 renderImageSummarySection = (...args) => __renderImage(...args);
 copyQuickChatText = (...args) => __copy(...args);
 saveChatPairToNote = (...args) => __save(...args);`,
@@ -255,6 +260,70 @@ test("table visibility and generation remain separate controls (#427)", async ()
   assert.equal(hidden.ui.getAvailableSidebarTabs().length, 0);
 });
 
+test("refilling a table updates its own pane even with duplicate content IDs (#472)", async () => {
+  const { ui, panel, item } = tableFixture({
+    generationEnabled: true,
+    content: "Current table",
+  });
+  const other = new Element("div");
+  other.innerHTML = "Other table";
+  const sharedDoc = { ...doc, getElementById: () => other };
+  ui.renderSidebarTabPanel("quickRead", panel, sharedDoc, item);
+  await new Promise(setImmediate);
+  const content = panel.querySelector("#ai-butler-table-content");
+  content.innerHTML = "Old table";
+  await panel.find((node) => node.tag === "button").click();
+  assert.equal(other.html, "Other table");
+  assert.match(content.html, /Current table/);
+});
+
+test("table controls update in every open pane without replacing saved tables (#472)", async () => {
+  const { ui, preferences, item } = tableFixture({
+    generationEnabled: false,
+    content: "| Paper | Result |\n| --- | --- |\n| Example | Preserved |",
+  });
+  const panels = ["zotero-pane", "A", "B"].map((tabID) => {
+    const body = new Element("div");
+    body.closest = () => ({ tabID });
+    body.ownerDocument = { defaultView: { Zotero_Tabs: { selectedID: "A" } } };
+    ui.sidebarContexts.set(body, { body, item, itemId: item.id });
+    ui.renderSidebarTabPanel("quickRead", body, doc, item, undefined, body);
+    const section = body.children[0];
+    return {
+      body,
+      section,
+      button: section.children[0].children[1].children[0],
+      content: body.querySelector("#ai-butler-table-content"),
+    };
+  });
+  await new Promise(setImmediate);
+  for (const enabled of [true, false]) {
+    preferences.enableTableFeature = enabled;
+    await ui.applySidebarSettingsChange({ rebuild: false });
+    for (const { body, section, button, content } of panels) {
+      assert.equal(button.disabled, !enabled);
+      assert.equal(button.style.cursor, enabled ? "pointer" : "not-allowed");
+      assert.equal(button.style.opacity, enabled ? "0.7" : "0.4");
+      assert.equal(
+        button.title,
+        enabled
+          ? "itempane-regenerate-table"
+          : "itempane-table-generation-disabled",
+      );
+      assert.equal(
+        section.children.some(
+          (child) =>
+            !child.hidden &&
+            child.textContent === "itempane-table-generation-disabled",
+        ),
+        !enabled,
+      );
+      assert.equal(body.querySelector("#ai-butler-table-content"), content);
+      assert.match(content.html, /<td>Preserved<\/td>/);
+    }
+  }
+});
+
 function closure(start, end) {
   const first = sidebarSource.indexOf(`  const ${start} =`);
   const last = sidebarSource.indexOf(`  const ${end} =`, first);
@@ -298,6 +367,7 @@ function threadFixture() {
     {
       currentChatState,
       messagesArea,
+      activeChatTurns: new WeakMap(),
       doc,
       item: { id: 7 },
       createQuickChatPairActions: ui.createQuickChatPairActions,
@@ -536,7 +606,7 @@ async function chatProfile(t) {
       const panel = new Element("div");
       ui.renderChatArea(panel, doc, { id: itemId }, preload);
       await new Promise(setImmediate);
-      const state = ui.getState();
+      const state = ui.getState(panel);
       if (!preload) state.pdfContent = "Paper " + itemId;
       const input = panel.find((element) => element.tag === "textarea");
       const send = panel.find((element) => element.title === "itempane-send");
@@ -561,6 +631,109 @@ async function chatProfile(t) {
   };
 }
 
+const chatControl = (view, name) =>
+  view.panel.find((node) => node.title === "itempane-quick-chat-" + name);
+
+test("returning to cached B after rebuilding A only clears B on disk (#472)", async (t) => {
+  const profile = await chatProfile(t);
+  const calls = [];
+  const session = await profile((request) => {
+    calls.push(request.content.content);
+    return { text: "Reply to " + request.conversation.at(-1).content };
+  });
+  const a = await session.open(7);
+  await a.ask("A");
+  const b = await session.open(8);
+  await b.ask("B");
+  const bThread = b.state.threadId;
+  session.ui.cleanupSidebarWorkspace(a.panel);
+  const rebuiltA = await session.open(7);
+  assert.match(rebuiltA.messages.children[0].children[1].html, /Reply to A/);
+  await chatControl(b, "new-conversation").click();
+  await session.chatPersist.flush();
+  const disk = (await profile()).chatPersist;
+  assert.deepEqual(
+    Array.from(disk.getThread(7, a.state.threadId).messages, (m) => m.content),
+    ["A", "Reply to A"],
+  );
+  assert.equal(disk.getThread(8, bThread).messages.length, 0);
+  await chatControl(b, "thread-new-title").click();
+  assert.notEqual(b.state.threadId, bThread);
+  await b.ask("B again");
+  await rebuiltA.ask("A again");
+  assert.deepEqual(calls, ["Paper 7", "Paper 8", "Paper 8", "Paper 7"]);
+  assert.equal(b.state.conversationHistory.length, 2);
+  assert.equal(rebuiltA.state.conversationHistory.length, 4);
+});
+
+test("cached panels of one paper use the latest history and respect thread deletion (#472)", async (t) => {
+  const profile = await chatProfile(t);
+  const calls = [];
+  const session = await profile(({ conversation }) => {
+    calls.push(Array.from(conversation, (m) => m.content));
+    return { text: "Answer" };
+  });
+  const library = await session.open();
+  await library.ask("Initial");
+  const reader = await session.open();
+  await reader.ask("Follow-up");
+  await library.ask("Cached");
+  assert.deepEqual(calls.at(-1), [
+    "Initial",
+    "Answer",
+    "Follow-up",
+    "Answer",
+    "Cached",
+  ]);
+  const old = library.state.threadId;
+  // A stale delete must refresh the view before it can remove a new reply.
+  await chatControl(reader, "thread-delete-title").click();
+  await session.ui.syncChat(reader.panel);
+  assert.equal(session.chatPersist.getThread(7, old).messages.length, 6);
+  await chatControl(reader, "thread-delete-title").click();
+  await library.ask("Do not redirect");
+  assert.equal(library.input.value, "Do not redirect");
+  assert.equal(calls.length, 3);
+  assert.equal(session.chatPersist.getThread(7, old), null);
+  assert.equal(library.state.threadId, reader.state.threadId);
+});
+
+test("saving a reply in one sidebar survives a follow-up from the other (#472)", async (t) => {
+  const profile = await chatProfile(t);
+  const session = await profile(() => ({ text: "Answer" }));
+  const library = await session.open();
+  await library.ask("First");
+  const reader = await session.open();
+  const { threadId, conversationHistory } = library.state;
+  const pairId = conversationHistory[1].pairId;
+  session.chatPersist.markPairSaved(7, threadId, pairId);
+  await reader.ask("Follow-up");
+  assert.equal(reader.state.savedPairIds.has(pairId), true);
+  assert.equal(
+    session.chatPersist.getThread(7, threadId).messages[1].savedToNote,
+    true,
+  );
+  await chatControl(reader, "thread-new-title").click();
+  await session.ui.syncChat(library.panel);
+  assert.equal(library.state.threadId, threadId);
+  assert.notEqual(reader.state.threadId, threadId);
+  assert.equal(reader.state.conversationHistory.length, 0);
+});
+
+test("a disposed panel cannot clear a restored thread (#472)", async (t) => {
+  const profile = await chatProfile(t);
+  const session = await profile(() => ({ text: "Keep" }));
+  const old = await session.open();
+  session.ui.cleanupSidebarWorkspace(old.panel);
+  const current = await session.open();
+  await current.ask("Question");
+  await chatControl(old, "new-conversation").click();
+  assert.equal(
+    session.chatPersist.getThread(7, current.state.threadId).messages.length,
+    2,
+  );
+});
+
 function pausedChat(options) {
   const started = deferred();
   const chat = (request) => {
@@ -575,6 +748,46 @@ function pausedChat(options) {
   };
   return { chat, started: started.promise };
 }
+
+test("parallel readers stop only their own turn and protect a shared thread (#472)", async (t) => {
+  const profile = await chatProfile(t);
+  const first = pausedChat({ partial: "First" });
+  const other = {};
+  const second = pausedChat(other);
+  const session = await profile((request) =>
+    request.content.content === "Paper 7"
+      ? first.chat(request)
+      : second.chat(request),
+  );
+  const a = await session.open(7);
+  const sending = a.ask("A");
+  const request = await first.started;
+  const library = await session.open(7);
+  assert.equal(
+    library.messages.children[0].children[1].textContent,
+    "itempane-generating-status",
+  );
+  await library.ask("Wait");
+  assert.equal(library.input.value, "Wait");
+  await chatControl(library, "new-conversation").click();
+  assert.equal(
+    session.chatPersist.getThread(7, a.state.threadId).messages.length,
+    1,
+  );
+  const b = await session.open(8);
+  const pending = b.ask("B");
+  const bRequest = await second.started;
+  assert.equal(request.transport.abortSignal.aborted, false);
+  await a.stop.click();
+  await sending;
+  assert.equal(bRequest.transport.abortSignal.aborted, false);
+  await session.ui.syncChat(library.panel);
+  assert.equal(library.state.conversationHistory.at(-1).stopped, true);
+  assert.equal(library.input.value, "Wait");
+  other.finish();
+  await pending;
+  assert.equal(b.state.conversationHistory.at(-1).content, "Late reply");
+});
 
 for (const partial of ["Partial answer", ""]) {
   test(`stopping with ${partial ? "partial text" : "no tokens"} survives a follow-up and profile reload (#457)`, async (t) => {
@@ -696,7 +909,7 @@ test("a late provider success cannot overwrite or unlock a newer request (#427)"
   const a = await session.open();
   const sending = a.ask("Question A");
   const request = await first.started;
-  session.ui.resetQuickChatState(8);
+  session.ui.cleanupSidebarWorkspace(a.panel);
   const b = await session.open(8);
   const newer = b.ask("Question B");
   await second.started;
@@ -706,10 +919,10 @@ test("a late provider success cannot overwrite or unlock a newer request (#427)"
   assert.equal(b.send.disabled, true);
   assert.ok(b.state.abortController);
   assert.equal(a.input.focusCount, undefined);
-  assert.equal(
-    session.chatPersist.getThread(7, a.state.threadId).messages.length,
-    1,
-  );
+  const saved = session.chatPersist.getThread(7, a.state.threadId).messages;
+  assert.equal(saved.length, 2);
+  assert.equal(saved[1].stopped, true);
+  assert.doesNotMatch(saved[1].content, /Late/);
   assert.equal(b.state.conversationHistory.length, 1);
   next.finish();
   await newer;
@@ -739,7 +952,6 @@ for (const change of ["switch", "clear", "delete", "newer turn"]) {
         relatedContextIncludedCount: 1,
       },
     );
-    session.ui.resetQuickChatState(7);
     const b = await session.open();
     assert.equal(b.state.threadId, selected.id);
     if (change === "clear") store.saveMessages(7, origin, []);
@@ -786,6 +998,7 @@ test("a same-thread sidebar rebuild restores the interrupted stream in the repla
   const a = await session.open();
   const pending = a.ask("Interrupted");
   await blocked.started;
+  session.ui.cleanupSidebarWorkspace(a.panel);
   a.messages.isConnected = false;
   const b = await session.open();
   await pending;
@@ -970,6 +1183,38 @@ for (const mode of ["summary", "fullText"]) {
   });
 }
 
+test("closing one sidebar cancels only its own PDF preload (#472)", async (t) => {
+  const profile = await chatProfile(t);
+  const slow = deferred();
+  const signals = new Map();
+  const session = await profile(undefined, {
+    "./pdfExtractor": {
+      PDFExtractor: {
+        getAllPdfAttachments: async () => [{}],
+        extractTextFromItem: async (
+          item,
+          _mode,
+          _progress,
+          { abortSignal },
+        ) => {
+          signals.set(item.id, abortSignal);
+          await slow.promise;
+          return "Text for " + item.id;
+        },
+      },
+    },
+  });
+  const a = await session.open(7, true);
+  const b = await session.open(8, true);
+  assert.equal(signals.get(7).aborted, false);
+  session.ui.cleanupSidebarWorkspace(b.panel);
+  assert.equal(signals.get(8).aborted, true);
+  slow.resolve();
+  await new Promise(setImmediate);
+  assert.equal(a.state.pdfContent, "Text for 7");
+  assert.equal(b.state.pdfContent, "");
+});
+
 for (const fails of [false, true]) {
   test(`late primary PDF ${fails ? "failure" : "success"} leaves the new paper and status alone (#427)`, async (t) => {
     const profile = await chatProfile(t);
@@ -988,6 +1233,7 @@ for (const fails of [false, true]) {
     });
     const a = await session.open(7, true);
     const status = a.messages.html;
+    session.ui.cleanupSidebarWorkspace(a.panel);
     const b = await session.open(8);
     slow.resolve();
     await new Promise(setImmediate);

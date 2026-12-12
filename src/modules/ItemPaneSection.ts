@@ -19,7 +19,10 @@ import { isLegacyHost } from "../compatibility/host";
 import {
   isTableFeatureEnabled,
   isSidebarModuleEnabled,
+  getSidebarModuleOrder,
+  getSidebarModuleVisibility,
   type SidebarModuleId,
+  type SidebarModuleVisibility,
 } from "./uiCustomization";
 import {
   LLMNoteMetadataService,
@@ -69,7 +72,7 @@ import katex from "katex";
 
 // 侧边栏聊天状态类型
 interface ChatState {
-  itemId: number | null;
+  readonly itemId: number;
   threadId: string | null;
   pdfContent: string;
   isBase64: boolean;
@@ -78,6 +81,8 @@ interface ChatState {
   relatedContextSignature: string;
   relatedContextIncludedCount: number;
   conversationHistory: ChatPersistMessage[];
+  // ChatPersist replaces the array on write, including writes by other panels.
+  sourceMessages?: ChatPersistMessage[];
   isChatting: boolean;
   abortController: ChatAbortControllerLike | null;
   savedPairIds: Set<string>; // 已保存的对话对 ID，防止重复保存
@@ -206,59 +211,62 @@ const SIDEBAR_NOTE_OVERFLOW_GUARD_CSS = `
 }
 `;
 
-// 当前聊天状态
-let currentChatState: ChatState = {
-  itemId: null,
-  threadId: null,
-  pdfContent: "",
-  isBase64: false,
-  relatedItems: [],
-  relatedMode: "summary",
-  relatedContextSignature: "",
-  relatedContextIncludedCount: 0,
-  conversationHistory: [],
-  isChatting: false,
-  abortController: null,
-  savedPairIds: new Set(),
-};
+// Cached readers can stay mounted together, even for the same paper.
+const sidebarChats = new WeakMap<
+  HTMLElement,
+  {
+    state: ChatState;
+    sync: () => Promise<void>;
+    dispose: () => void;
+  }
+>();
+// A reader and the library can display the same persisted thread.
+const activeChatTurns = new WeakMap<
+  ChatPersistThread,
+  ChatAbortControllerLike
+>();
 
 type SidebarAutoRefreshTarget =
   "summary" | "deepRead" | "imageSummary" | "mindmap" | "table";
 
-let sidebarContext: {
-  doc: Document;
-  item: Zotero.Item;
-  itemId: number;
-} | null = null;
-
-let sidebarRenderContext: {
+type SidebarRenderContext = {
   body: HTMLElement;
   item: Zotero.Item;
   itemId: number;
   handleOpenAIChat: (itemId: number) => Promise<void>;
-} | null = null;
+  visibilityKey: string;
+  syncTableControls?: () => void;
+  pendingTargets?: Set<SidebarAutoRefreshTarget>;
+  refreshTimer?: ReturnType<typeof setTimeout>;
+};
+const sidebarContexts = new Map<Element, SidebarRenderContext>();
 
 type SidebarSummaryNote = {
   note: Zotero.Item;
   rawHtml: string;
 };
 
+// Positions can change when another pane removes an earlier summary.
+type SidebarNoteSelection = { noteId: number; blockId: string | null };
+const sidebarNoteViews = new WeakMap<
+  HTMLElement,
+  { selection?: SidebarNoteSelection; loading: boolean }
+>();
+
 type SidebarNoteEditState = {
   itemId: number;
   noteId: number;
   noteKind: AiNoteKind;
   blockId: string | null;
-  selectedBlockIndex: number;
   originalRawHtml: string;
   originalDateModified: string;
   isSaving: boolean;
+  rebuildAfterEdit?: boolean;
 };
 
 let sidebarAutoRefreshBound = false;
-let sidebarRefreshTimer: number | null = null;
-let sidebarNoteEditState: SidebarNoteEditState | null = null;
-const pendingSidebarRefreshTargets = new Set<SidebarAutoRefreshTarget>();
-const quickChatToggleListeners = new WeakMap<HTMLElement, EventListener>();
+// The library and multiple readers (even for the same item) share a document.
+const sidebarNoteEdits = new Map<HTMLElement, SidebarNoteEditState>();
 const sidebarNoteEditEventCleanups = new WeakMap<HTMLElement, () => void>();
 const sidebarWorkspaceLayoutCleanups = new WeakMap<HTMLElement, () => void>();
 const sidebarWorkspaceMenuCleanups = new WeakMap<HTMLElement, () => void>();
@@ -270,74 +278,107 @@ type SidebarTabDefinition = {
   id: SidebarTabId;
   labelKey: string;
   icon: string;
-  isAvailable: () => boolean;
+  /** Settings modules shown in this tab; the tab follows the earliest enabled one. */
+  modules: SidebarModuleId[];
 };
+
+type RenderedSidebarTabs = {
+  orderKey: string;
+  reorder: (tabs: SidebarTabDefinition[]) => void;
+  rebuild: () => void;
+};
+
+// Live tab bars (item pane and every open reader), so order-only changes can
+// be applied in place without rebuilding panels or dropping chat drafts.
+const renderedSidebarTabs = new Map<Element, RenderedSidebarTabs>();
+// Zotero's per-section refresh hooks from onInit, one per open item pane.
+const sidebarSectionRefreshers = new Map<HTMLElement, () => Promise<unknown>>();
+let sidebarTabObserver: string | undefined;
 
 const SIDEBAR_TAB_DEFINITIONS: SidebarTabDefinition[] = [
   {
     id: "chat",
     labelKey: "itempane-tab-chat",
     icon: "◌",
-    isAvailable: () =>
-      isSidebarModuleEnabled("actionButtons") ||
-      isSidebarModuleEnabled("quickChat"),
+    modules: ["actionButtons", "quickChat"],
   },
   {
     id: "deepRead",
     labelKey: "itempane-tab-deep-read",
     icon: "◇",
-    isAvailable: () => isSidebarModuleEnabled("deepRead"),
+    modules: ["deepRead"],
   },
   {
     id: "summary",
     labelKey: "itempane-tab-summary",
     icon: "✦",
-    isAvailable: () => isSidebarModuleEnabled("note"),
+    modules: ["note"],
   },
   {
     id: "mindmap",
     labelKey: "itempane-tab-mindmap",
     icon: "🧠",
-    isAvailable: () => isSidebarModuleEnabled("mindmap"),
+    modules: ["mindmap"],
   },
   {
     id: "quickRead",
     labelKey: "itempane-tab-quick-read",
     icon: "⌁",
-    isAvailable: () =>
-      isSidebarModuleEnabled("table") || isSidebarModuleEnabled("imageSummary"),
+    modules: ["table", "imageSummary"],
   },
 ];
 
-function setSidebarContext(doc: Document, item: Zotero.Item | null): void {
-  sidebarContext = item
-    ? {
-        doc,
-        item,
-        itemId: item.id,
-      }
-    : null;
-
-  // Lazy-init listeners on first successful render
-  void ensureSidebarAutoRefresh();
+// Switching back to a cached tab doesn't necessarily call onRender. Match the
+// owning item-details to Zotero's selection instead of using render order.
+function getSelectedSidebarContext(): SidebarRenderContext | undefined {
+  let fallback: SidebarRenderContext | undefined;
+  for (const context of sidebarContexts.values()) {
+    const { body } = context;
+    if (!body.isConnected) continue;
+    const details = body.closest?.("item-details") as
+      (Element & { tabID?: string }) | null;
+    const win = body.ownerDocument
+      ?.defaultView as _ZoteroTypes.MainWindow | null;
+    const selectedID = win?.Zotero_Tabs?.selectedID;
+    if (details?.tabID && selectedID) {
+      if (details.tabID === selectedID) return context;
+    } else {
+      // Legacy hosts use a single sidebar in an iframe.
+      fallback = context;
+    }
+  }
+  return fallback;
 }
 
-function isSidebarNoteEditing(itemId?: number): boolean {
+function getSidebarEditors(body: Element) {
+  return Array.from(sidebarNoteEdits).filter(([editor]) =>
+    body.contains(editor),
+  );
+}
+
+function getNoteControl<T extends HTMLElement>(
+  noteContent: HTMLElement,
+  baseId: string,
+  kind: AiNoteKind,
+): T | null {
   return (
-    !!sidebarNoteEditState &&
-    (typeof itemId !== "number" || sidebarNoteEditState.itemId === itemId)
+    noteContent
+      .closest(".ai-butler-note-section")
+      ?.querySelector<T>(`#${getSidebarNoteElementId(baseId, kind)}`) ?? null
   );
 }
 
 function setSidebarNoteEditStatus(
-  doc: Document,
+  noteContent: HTMLElement,
   message: string,
   color = "rgba(128, 128, 128, 0.85)",
   kind: AiNoteKind = "summary",
 ): void {
-  const status = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-edit-status", kind),
-  ) as HTMLElement | null;
+  const status = getNoteControl<HTMLElement>(
+    noteContent,
+    "ai-butler-note-edit-status",
+    kind,
+  );
   if (!status) return;
   status.textContent = message;
   status.style.color = color;
@@ -351,33 +392,47 @@ function setButtonDisabled(btn: HTMLButtonElement | null, disabled: boolean) {
 }
 
 function updateSidebarNoteEditControls(
-  doc: Document,
+  noteContent: HTMLElement,
   mode: "missing" | "preview" | "editing" | "saving",
   message = "",
   messageColor?: string,
   kind: AiNoteKind = "summary",
 ): void {
-  const editBtn = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-edit-note-btn", kind),
-  ) as HTMLButtonElement | null;
-  const saveBtn = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-save-note-btn", kind),
-  ) as HTMLButtonElement | null;
-  const cancelBtn = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-cancel-note-btn", kind),
-  ) as HTMLButtonElement | null;
-  const copyBtn = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-copy-note-btn", kind),
-  ) as HTMLButtonElement | null;
-  const deleteBtn = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-delete-note-block-btn", kind),
-  ) as HTMLButtonElement | null;
-  const metadataSelector = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-selector", kind),
-  ) as HTMLSelectElement | null;
-  const metadataButton = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-button", kind),
-  ) as HTMLButtonElement | null;
+  const editBtn = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-edit-note-btn",
+    kind,
+  );
+  const saveBtn = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-save-note-btn",
+    kind,
+  );
+  const cancelBtn = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-cancel-note-btn",
+    kind,
+  );
+  const copyBtn = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-copy-note-btn",
+    kind,
+  );
+  const deleteBtn = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-delete-note-block-btn",
+    kind,
+  );
+  const metadataSelector = getNoteControl<HTMLSelectElement>(
+    noteContent,
+    "ai-butler-note-metadata-selector",
+    kind,
+  );
+  const metadataButton = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-note-metadata-button",
+    kind,
+  );
 
   const isEditing = mode === "editing" || mode === "saving";
   if (editBtn) {
@@ -404,10 +459,10 @@ function updateSidebarNoteEditControls(
     metadataButton.style.cursor = isEditing ? "not-allowed" : "pointer";
   }
   if (isEditing) {
-    hideSidebarMetadataMenu(doc, kind);
+    hideSidebarMetadataMenu(noteContent, kind);
   }
 
-  setSidebarNoteEditStatus(doc, message, messageColor, kind);
+  setSidebarNoteEditStatus(noteContent, message, messageColor, kind);
 }
 
 function resetSidebarNoteContentEditMode(noteContent: HTMLElement): void {
@@ -422,6 +477,36 @@ function resetSidebarNoteContentEditMode(noteContent: HTMLElement): void {
   noteContent.style.background = "";
   noteContent.style.borderRadius = "";
   noteContent.style.minHeight = "";
+}
+
+// A blocked settings save has already written the prefs. Apply it when the
+// editor closes. Return true when the old preview no longer needs updating.
+function finishSidebarNoteEdit(
+  noteContent: HTMLElement,
+  editState: SidebarNoteEditState,
+): boolean {
+  if (sidebarNoteEdits.get(noteContent) !== editState) return true;
+  sidebarNoteEdits.delete(noteContent);
+  resetSidebarNoteContentEditMode(noteContent);
+  if (!noteContent.isConnected) return true;
+  if (!editState.rebuildAfterEdit) return false;
+
+  const body = noteContent.closest(".ai-butler-sidebar-shell")?.parentElement;
+  const rendered = body && renderedSidebarTabs.get(body);
+  if (!rendered || !body) return false;
+  const remaining = getSidebarEditors(body);
+  if (remaining.length) {
+    for (const [, edit] of remaining) edit.rebuildAfterEdit = true;
+    return false;
+  }
+  try {
+    rendered.rebuild();
+  } catch (error) {
+    // The note was already saved or cancelled. Report layout errors separately.
+    ztoolkit.log("[AI-Butler] 应用延迟的侧栏设置失败:", error);
+    return !noteContent.isConnected;
+  }
+  return true;
 }
 
 function stopSidebarEditEvent(event: Event): void {
@@ -684,25 +769,36 @@ function parseTaskTarget(taskId: string): {
   return { itemId, target };
 }
 
-function scheduleSidebarRefresh(target: SidebarAutoRefreshTarget): void {
-  pendingSidebarRefreshTargets.add(target);
-  if (sidebarRefreshTimer) {
-    clearTimeout(sidebarRefreshTimer);
+function scheduleSidebarRefresh(
+  target: SidebarAutoRefreshTarget,
+  itemId: number,
+  source?: HTMLElement,
+): void {
+  // The library and reader may show the same item. Each needs its own update.
+  for (const context of sidebarContexts.values()) {
+    if (context.itemId !== itemId || !context.body.isConnected) continue;
+    if (source && context.body.contains(source)) continue;
+    (context.pendingTargets ??= new Set()).add(target);
+    if (context.refreshTimer !== undefined) clearTimeout(context.refreshTimer);
+    context.refreshTimer = setTimeout(() => {
+      context.refreshTimer = undefined;
+      flushSidebarRefresh(context);
+    }, 500);
   }
-  // Debounce: allow Zotero to finish saving notes/attachments
-  sidebarRefreshTimer = setTimeout(() => {
-    void runSidebarRefresh().catch((e) => {
-      ztoolkit.log("[AI-Butler] Sidebar auto-refresh failed:", e);
-    });
-  }, 500) as any as number;
 }
 
-async function runSidebarRefresh(): Promise<void> {
-  if (!sidebarContext) return;
+function flushSidebarRefresh(context: SidebarRenderContext): void {
+  if (!context.pendingTargets || context.refreshTimer !== undefined) return;
+  if (context !== getSelectedSidebarContext()) return;
+  void runSidebarRefresh(context).catch((error) => {
+    ztoolkit.log("[AI-Butler] Sidebar auto-refresh failed:", error);
+  });
+}
 
-  const { doc, itemId } = sidebarContext;
-  const targets = Array.from(pendingSidebarRefreshTargets);
-  pendingSidebarRefreshTargets.clear();
+async function runSidebarRefresh(
+  sidebarContext: SidebarRenderContext,
+): Promise<void> {
+  const { body, itemId } = sidebarContext;
 
   let item: Zotero.Item = sidebarContext.item;
   try {
@@ -714,73 +810,74 @@ async function runSidebarRefresh(): Promise<void> {
     // ignore and use cached item instance
   }
 
-  if (!sidebarContext || sidebarContext.itemId !== itemId) return;
+  // Keep the work pending if the user switched tabs during the lookup.
+  const { pendingTargets } = sidebarContext;
+  if (
+    !pendingTargets ||
+    sidebarContext.refreshTimer !== undefined ||
+    sidebarContext !== getSelectedSidebarContext()
+  )
+    return;
+  sidebarContext.pendingTargets = undefined;
+  for (const target of pendingTargets) {
+    if (sidebarContexts.get(body) !== sidebarContext) return;
+    await refreshSidebarTarget(body, item, target);
+  }
+}
 
-  if (targets.includes("summary")) {
-    const noteContent = doc.getElementById(
-      getSidebarNoteElementId("ai-butler-note-content", "summary"),
-    ) as HTMLElement | null;
+async function refreshSidebarTarget(
+  body: HTMLElement,
+  item: Zotero.Item,
+  target: SidebarAutoRefreshTarget,
+): Promise<void> {
+  const doc = body.ownerDocument;
+  if (!doc) return;
+  if (target === "summary" || target === "deepRead") {
+    const noteContent = body.querySelector<HTMLElement>(
+      `#${getSidebarNoteElementId("ai-butler-note-content", target)}`,
+    );
     if (noteContent) {
-      if (isSidebarNoteEditing(itemId)) {
+      if (sidebarNoteEdits.has(noteContent)) {
         setSidebarNoteEditStatus(
-          doc,
+          noteContent,
           getString("itempane-note-editing-skip-auto-refresh"),
           undefined,
-          "summary",
+          target,
         );
       } else {
         noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
-        await loadNoteContent(doc, item, noteContent, "summary");
+        await loadNoteContent(doc, item, noteContent, target);
       }
     }
   }
 
-  if (targets.includes("deepRead")) {
-    const noteContent = doc.getElementById(
-      getSidebarNoteElementId("ai-butler-note-content", "deepRead"),
-    ) as HTMLElement | null;
-    if (noteContent) {
-      if (isSidebarNoteEditing(itemId)) {
-        setSidebarNoteEditStatus(
-          doc,
-          getString("itempane-note-editing-skip-auto-refresh"),
-          undefined,
-          "deepRead",
-        );
-      } else {
-        noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
-        await loadNoteContent(doc, item, noteContent, "deepRead");
-      }
-    }
-  }
-
-  if (targets.includes("imageSummary")) {
-    const imageContainer = doc.getElementById(
-      "ai-butler-image-container",
-    ) as HTMLElement | null;
-    const imageBtnContainer = doc.getElementById(
-      "ai-butler-image-btn-container",
-    ) as HTMLElement | null;
+  if (target === "imageSummary") {
+    const imageContainer = body.querySelector<HTMLElement>(
+      "#ai-butler-image-container",
+    );
+    const imageBtnContainer = body.querySelector<HTMLElement>(
+      "#ai-butler-image-btn-container",
+    );
     if (imageContainer && imageBtnContainer) {
       imageContainer.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
       await loadImageSummary(doc, item, imageContainer, imageBtnContainer);
     }
   }
 
-  if (targets.includes("mindmap")) {
-    const mindmapContainer = doc.getElementById(
-      "ai-butler-mindmap-container",
-    ) as HTMLElement | null;
+  if (target === "mindmap") {
+    const mindmapContainer = body.querySelector<HTMLElement>(
+      "#ai-butler-mindmap-container",
+    );
     if (mindmapContainer) {
       mindmapContainer.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
       await loadMindmapContent(doc, item, mindmapContainer);
     }
   }
 
-  if (targets.includes("table")) {
-    const tableContent = doc.getElementById(
-      "ai-butler-table-content",
-    ) as HTMLElement | null;
+  if (target === "table") {
+    const tableContent = body.querySelector<HTMLElement>(
+      "#ai-butler-table-content",
+    );
     if (tableContent) {
       tableContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
       await loadTableContent(item, tableContent);
@@ -800,8 +897,7 @@ async function ensureSidebarAutoRefresh(): Promise<void> {
       if (!success) return;
       const parsed = parseTaskTarget(taskId);
       if (!parsed) return;
-      if (!sidebarContext || sidebarContext.itemId !== parsed.itemId) return;
-      scheduleSidebarRefresh(parsed.target);
+      scheduleSidebarRefresh(parsed.target, parsed.itemId);
     });
   } catch (error) {
     ztoolkit.log("[AI-Butler] Sidebar auto-refresh bind failed:", error);
@@ -840,10 +936,30 @@ export function registerItemPaneSection(
         tooltiptext: getString("aibutler-itempane-ai-section-sidenav"),
         icon: rootURI + "icons/icon24.png",
       },
-      onRender: ({ body, item, editable, tabType }: any) => {
+      onInit: ({
+        body,
+        refresh,
+      }: _ZoteroTypes.ItemPaneManagerSection.SectionInitHookArgs) => {
+        if (typeof refresh === "function") {
+          sidebarSectionRefreshers.set(body, refresh);
+          observeSidebarTabSelection();
+        }
+      },
+      onRender: ({
+        body,
+        item,
+      }: _ZoteroTypes.ItemPaneManagerSection.SectionHookArgs) => {
         renderItemPaneSection(body, item, handleOpenAIChat);
       },
       onDestroy: ({ body }: { body: HTMLElement }) => {
+        sidebarSectionRefreshers.delete(body);
+        if (
+          !sidebarSectionRefreshers.size &&
+          sidebarTabObserver !== undefined
+        ) {
+          Zotero.Notifier.unregisterObserver(sidebarTabObserver);
+          sidebarTabObserver = undefined;
+        }
         cleanupSidebarWorkspace(body);
       },
     });
@@ -855,33 +971,46 @@ export function registerItemPaneSection(
 }
 
 /**
+ * 设置页保存后调用，把新设置应用到已打开的侧边栏。
+ *
+ * 模块顺序和填表控件原地更新。只有影响面板构建的设置才触发重建。
+ * 其他打开的侧栏由 Zotero 在显示时刷新过期的模块。
+ */
+export async function applySidebarSettingsChange(options: {
+  rebuild: boolean;
+}): Promise<void> {
+  reorderRenderedSidebarTabs();
+  for (const { body, syncTableControls } of sidebarContexts.values()) {
+    if (body.isConnected) syncTableControls?.();
+  }
+  refreshStaleSidebarSections(getSelectedSidebarContext()?.body);
+  if (options.rebuild) {
+    for (const edit of sidebarNoteEdits.values()) edit.rebuildAfterEdit = true;
+    await refreshCurrentItemPaneSection({ force: true });
+  }
+}
+
+/**
  * 立即重绘当前条目侧边栏区块。
  *
- * 设置页保存侧边栏显示/排序后调用，避免用户需要重新选择文献才能看到变化。
+ * 用于侧栏的刷新按钮，以及设置页保存了需要重建的设置之后。
  */
 export async function refreshCurrentItemPaneSection(options?: {
   force?: boolean;
 }): Promise<void> {
+  const sidebarRenderContext = getSelectedSidebarContext();
   if (!sidebarRenderContext) return;
-  if (sidebarNoteEditState) {
-    const doc = sidebarRenderContext.body.ownerDocument;
-    if (doc) {
-      setSidebarNoteEditStatus(
-        doc,
-        getString("itempane-note-editing-save-or-cancel"),
-        undefined,
-        sidebarNoteEditState.noteKind,
-      );
-    }
+  for (const [editor, edit] of getSidebarEditors(sidebarRenderContext.body)) {
+    setSidebarNoteEditStatus(
+      editor,
+      getString("itempane-note-editing-save-or-cancel"),
+      undefined,
+      edit.noteKind,
+    );
     return;
   }
 
   const { body, itemId, handleOpenAIChat } = sidebarRenderContext;
-  if (!body.isConnected) {
-    sidebarRenderContext = null;
-    return;
-  }
-
   let item = sidebarRenderContext.item;
   try {
     const refreshedItem = await Zotero.Items.getAsync(itemId);
@@ -892,39 +1021,30 @@ export async function refreshCurrentItemPaneSection(options?: {
     // 使用缓存的 item 继续刷新
   }
 
-  if (!item) return;
+  if (!item || getSelectedSidebarContext() !== sidebarRenderContext) return;
+  // An editor may have opened while the item lookup was pending.
+  const editors = getSidebarEditors(body);
+  if (editors.length) {
+    for (const [, edit] of editors) edit.rebuildAfterEdit = true;
+    return;
+  }
   renderItemPaneSection(body, item, handleOpenAIChat, options?.force ?? true);
 }
 
-/**
- * 渲染条目面板侧边栏内容
- */
-function sidebarHasQuickChat(body: HTMLElement): boolean {
-  return !!body.querySelector("#ai-butler-inline-chat");
+function disposeSidebarChat(body: HTMLElement): void {
+  const chat = sidebarChats.get(body);
+  if (!chat) return;
+  sidebarChats.delete(body);
+  chat.dispose();
 }
 
-function persistActiveQuickChatThread(): void {
-  const { itemId, threadId, conversationHistory } = currentChatState;
-  chatPersist.saveMessages(
+function createQuickChatState(
+  itemId: number,
+  threadId: string | null,
+): ChatState {
+  return {
     itemId,
     threadId,
-    conversationHistory,
-    currentChatState,
-  );
-}
-
-type QuickChatOperation = {
-  owner: HTMLElement;
-  controller: ChatAbortControllerLike;
-};
-let activeQuickChatRequest: QuickChatOperation | null = null;
-let quickChatPdfLoad: (QuickChatOperation & { ready: Promise<void> }) | null =
-  null;
-
-function resetQuickChatState(itemId: number | null): void {
-  currentChatState = {
-    itemId,
-    threadId: null,
     pdfContent: "",
     isBase64: false,
     relatedItems: [],
@@ -938,38 +1058,71 @@ function resetQuickChatState(itemId: number | null): void {
   };
 }
 
+function readSidebarInputs(body: HTMLElement, itemId?: number) {
+  if (!itemId || sidebarContexts.get(body)?.itemId !== itemId) return {};
+  return {
+    draft: body.querySelector<HTMLTextAreaElement>(
+      "#ai-butler-inline-chat textarea",
+    )?.value,
+    previousTab: body.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"]',
+    )?.dataset.tabId,
+  };
+}
+
+function restoreSidebarDraft(shell: HTMLElement, draft?: string): void {
+  if (!draft) return;
+  const input = shell.querySelector<HTMLTextAreaElement>(
+    "#ai-butler-inline-chat textarea",
+  );
+  if (!input) return;
+  input.value = draft;
+  const win = input.ownerDocument?.defaultView;
+  if (win) input.dispatchEvent(new win.Event("input"));
+}
+
 function renderItemPaneSection(
   body: HTMLElement,
   item: Zotero.Item | undefined,
   handleOpenAIChat: (itemId: number) => Promise<void>,
   force = false,
 ): void {
-  // Host notifications must not replace an active editor, chat, or input draft.
-  // Explicit refreshes and item changes can still rebuild the section.
+  // Only an actual item change may replace an editor in this body.
+  if (
+    item &&
+    getSidebarEditors(body).some(([, edit]) => edit.itemId === item.id)
+  ) {
+    return;
+  }
+  const previous = sidebarContexts.get(body);
+  const chat = sidebarChats.get(body)?.state;
+  const sameItem = previous && previous.itemId === item?.id;
+  const visibility = getSidebarModuleVisibility();
+  const visibilityKey = getSidebarTabVisibilityKey(visibility);
+  const visibilityChanged =
+    sameItem && previous.visibilityKey !== visibilityKey;
+  // A stale sidebar needs new panels even if Zotero calls onRender without
+  // force. Keep the existing panel for ordinary notifications.
   if (
     !force &&
+    !visibilityChanged &&
     item?.isRegularItem() &&
-    sidebarRenderContext?.body === body &&
-    sidebarRenderContext.itemId === item.id &&
+    sameItem &&
     body.childNodes.length > 0 &&
-    (isSidebarNoteEditing(item.id) ||
-      (currentChatState.itemId === item.id &&
-        (currentChatState.isChatting ||
-          sidebarHasQuickChat(body) ||
-          currentChatState.conversationHistory.length > 0 ||
-          !!body.querySelector<HTMLTextAreaElement>(
-            "#ai-butler-inline-chat textarea",
-          )?.value)))
+    (chat?.isChatting ||
+      body.querySelector("#ai-butler-inline-chat") ||
+      !!body.querySelector<HTMLTextAreaElement>(
+        "#ai-butler-inline-chat textarea",
+      )?.value)
   ) {
-    sidebarRenderContext = {
-      body,
-      item,
-      itemId: item.id,
-      handleOpenAIChat,
-    };
+    previous.item = item;
     return;
   }
 
+  // Inspect this body before removing the old panels. Another reader may
+  // have rendered more recently while an editor was deferring the rebuild.
+  const { draft, previousTab } = readSidebarInputs(body, item?.id);
+  const threadId = sameItem ? chat?.threadId : null;
   cleanupSidebarWorkspace(body);
   body.innerHTML = "";
   const doc = body.ownerDocument;
@@ -998,15 +1151,6 @@ function renderItemPaneSection(
 
   // 检查是否有有效的文献条目
   if (!item || !item.isRegularItem()) {
-    if (currentChatState.itemId != null) {
-      currentChatState.abortController?.abort(
-        getString("itempane-quick-chat-abort-item-switched"),
-      );
-      resetQuickChatState(null);
-    }
-    setSidebarContext(doc, null);
-    sidebarRenderContext = null;
-    sidebarNoteEditState = null;
     const hint = doc.createElement("div");
     hint.className = "ai-butler-sidebar-empty";
     hint.textContent = getString("itempane-ai-no-item");
@@ -1014,27 +1158,16 @@ function renderItemPaneSection(
     return;
   }
 
-  setSidebarContext(doc, item);
-  sidebarRenderContext = {
+  void ensureSidebarAutoRefresh();
+  sidebarContexts.set(body, {
     body,
     item,
     itemId: item.id,
     handleOpenAIChat,
-  };
+    visibilityKey,
+  });
 
-  if (sidebarNoteEditState && sidebarNoteEditState.itemId !== item.id) {
-    sidebarNoteEditState = null;
-  }
-
-  // Questions are already persisted before preparation starts.
-  if (currentChatState.itemId !== item.id) {
-    currentChatState.abortController?.abort(
-      getString("itempane-quick-chat-abort-item-switched"),
-    );
-    resetQuickChatState(item.id);
-  }
-
-  const tabs = getAvailableSidebarTabs();
+  const tabs = getAvailableSidebarTabs(visibility);
   if (tabs.length === 0) {
     const hint = doc.createElement("div");
     hint.className = "ai-butler-sidebar-empty";
@@ -1116,7 +1249,7 @@ function renderItemPaneSection(
   content.className = "ai-butler-sidebar-content";
 
   const preferredActiveTab = String(
-    getPref("sidebarActiveTab") || "chat",
+    previousTab || getPref("sidebarActiveTab") || "chat",
   ) as SidebarTabId;
   let activeTab = tabs.some((tab) => tab.id === preferredActiveTab)
     ? preferredActiveTab
@@ -1207,16 +1340,40 @@ function renderItemPaneSection(
     panel.setAttribute("aria-hidden", tab.id === activeTab ? "false" : "true");
     panels.set(tab.id, panel);
     content.appendChild(panel);
-    renderSidebarTabPanel(tab.id, panel, doc, item, handleOpenAIChat);
+    renderSidebarTabPanel(
+      tab.id,
+      panel,
+      doc,
+      item,
+      handleOpenAIChat,
+      body,
+      threadId,
+    );
   }
 
   nav.appendChild(refreshBtn);
   shell.appendChild(nav);
   shell.appendChild(content);
   body.appendChild(shell);
+  restoreSidebarDraft(shell, draft);
   bindSidebarWheelTrap(shell);
 
   activateTab(activeTab);
+
+  renderedSidebarTabs.set(body, {
+    orderKey: getSidebarTabOrderKey(tabs),
+    rebuild: () => renderItemPaneSection(body, item, handleOpenAIChat, true),
+    reorder: (nextTabs) =>
+      reorderSidebarTabBar(
+        nextTabs,
+        tabs,
+        nav,
+        tabButtons,
+        overflowMenuItems,
+        moreWrap,
+        moreMenu,
+      ),
+  });
 
   sidebarWorkspaceLayoutCleanups.set(
     body,
@@ -1384,13 +1541,15 @@ function canElementScrollVertically(
 }
 
 function cleanupSidebarWorkspace(body: HTMLElement): void {
-  for (const operation of [activeQuickChatRequest, quickChatPdfLoad]) {
-    if (operation && body.contains(operation.owner)) {
-      operation.controller.abort(
-        getString("itempane-quick-chat-abort-refreshed"),
-      );
-    }
+  for (const [editor] of getSidebarEditors(body)) {
+    sidebarNoteEdits.delete(editor);
+    resetSidebarNoteContentEditMode(editor);
   }
+  renderedSidebarTabs.delete(body);
+  const context = sidebarContexts.get(body);
+  if (context?.refreshTimer !== undefined) clearTimeout(context.refreshTimer);
+  sidebarContexts.delete(body);
+  disposeSidebarChat(body);
   const previousLayoutCleanup = sidebarWorkspaceLayoutCleanups.get(body);
   if (previousLayoutCleanup) {
     previousLayoutCleanup();
@@ -1401,15 +1560,6 @@ function cleanupSidebarWorkspace(body: HTMLElement): void {
   if (previousMenuCleanup) {
     previousMenuCleanup();
     sidebarWorkspaceMenuCleanups.delete(body);
-  }
-
-  const previousQuickChatToggleListener = quickChatToggleListeners.get(body);
-  if (previousQuickChatToggleListener) {
-    body.removeEventListener(
-      "ai-butler-toggle-inline-chat",
-      previousQuickChatToggleListener,
-    );
-    quickChatToggleListeners.delete(body);
   }
 }
 
@@ -1750,8 +1900,139 @@ function ensureSidebarWorkspaceStyles(doc: Document): void {
   if (styleHost) styleHost.appendChild(style);
 }
 
-function getAvailableSidebarTabs(): SidebarTabDefinition[] {
-  return SIDEBAR_TAB_DEFINITIONS.filter((tab) => tab.isAvailable());
+/**
+ * Enabled tabs, ordered like the sidebar modules in settings. A tab that
+ * groups several modules takes the position of its earliest enabled module.
+ */
+function getAvailableSidebarTabs(
+  visibility: SidebarModuleVisibility = getSidebarModuleVisibility(),
+  order: SidebarModuleId[] = getSidebarModuleOrder(),
+): SidebarTabDefinition[] {
+  const rank = (tab: SidebarTabDefinition): number =>
+    Math.min(
+      ...tab.modules
+        .filter((id) => visibility[id])
+        .map((id) => {
+          const index = order.indexOf(id);
+          return index < 0 ? order.length : index;
+        }),
+    );
+  return SIDEBAR_TAB_DEFINITIONS.filter((tab) =>
+    tab.modules.some((id) => visibility[id]),
+  )
+    .map((tab, index) => ({ tab, index, rank: rank(tab) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ tab }) => tab);
+}
+
+function getSidebarTabVisibilityKey(
+  visibility: SidebarModuleVisibility,
+): string {
+  return JSON.stringify(visibility);
+}
+
+function getSidebarTabOrderKey(tabs: SidebarTabDefinition[]): string {
+  return tabs.map((tab) => tab.id).join(",");
+}
+
+/**
+ * Applies a changed module order to every rendered tab bar whose module
+ * visibility is unchanged. Tab bars already in this order are left alone.
+ */
+function reorderRenderedSidebarTabs(): void {
+  if (renderedSidebarTabs.size === 0) return;
+  const visibility = getSidebarModuleVisibility();
+  const visibilityKey = getSidebarTabVisibilityKey(visibility);
+  const tabs = getAvailableSidebarTabs(visibility);
+  const orderKey = getSidebarTabOrderKey(tabs);
+  for (const [body, rendered] of renderedSidebarTabs) {
+    if (!body.isConnected) {
+      renderedSidebarTabs.delete(body);
+      continue;
+    }
+    if (sidebarContexts.get(body)?.visibilityKey !== visibilityKey) continue;
+    if (rendered.orderKey === orderKey) continue;
+    rendered.reorder(tabs);
+    rendered.orderKey = orderKey;
+  }
+}
+
+/**
+ * Asks Zotero to rebuild the other open sidebars (library pane and background
+ * reader tabs) that were built with an older module visibility. Zotero defers
+ * the render of a non-selected tab until it is shown again.
+ */
+function refreshStaleSidebarSections(current?: HTMLElement): void {
+  if (sidebarSectionRefreshers.size === 0) return;
+  const visibilityKey = getSidebarTabVisibilityKey(
+    getSidebarModuleVisibility(),
+  );
+  for (const [body, refresh] of sidebarSectionRefreshers) {
+    if (body === current || !body.isConnected) continue;
+    const renderedKey = sidebarContexts.get(body)?.visibilityKey;
+    if (renderedKey === undefined || renderedKey === visibilityKey) continue;
+    refresh().catch((error: unknown) => {
+      ztoolkit.log("[AI-Butler] 刷新其他侧边栏失败:", error);
+    });
+  }
+}
+
+// The library doesn't always call itemDetails.render() on tab selection.
+// Retry a still-stale section after Zotero has cleared its skipRender flag.
+function observeSidebarTabSelection(): void {
+  if (sidebarTabObserver !== undefined) return;
+  sidebarTabObserver = Zotero.Notifier.registerObserver(
+    {
+      notify(event, type) {
+        if (event !== "select" || type !== "tab") return;
+        setTimeout(() => {
+          const current = getSelectedSidebarContext();
+          if (!current) return;
+          if (
+            current.visibilityKey ===
+            getSidebarTabVisibilityKey(getSidebarModuleVisibility())
+          ) {
+            void sidebarChats.get(current.body)?.sync();
+            flushSidebarRefresh(current);
+            return;
+          }
+          const refresh = sidebarSectionRefreshers.get(current.body);
+          if (!refresh || getSidebarEditors(current.body).length) return;
+          refresh().catch((error: unknown) => {
+            ztoolkit.log("[AI-Butler] 切换标签后刷新侧边栏失败:", error);
+          });
+        }, 0);
+      },
+    },
+    ["tab"],
+    "ai-butler-sidebar",
+  );
+}
+
+/**
+ * Moves existing tab buttons and overflow menu items into the new order.
+ * Panels stay where they are, so the active tab and any drafts survive.
+ */
+function reorderSidebarTabBar(
+  nextTabs: SidebarTabDefinition[],
+  tabs: SidebarTabDefinition[],
+  nav: HTMLElement,
+  tabButtons: Map<SidebarTabId, HTMLButtonElement>,
+  overflowMenuItems: Map<SidebarTabId, HTMLButtonElement>,
+  moreWrap: HTMLElement,
+  moreMenu: HTMLElement,
+): void {
+  const current = new Set(tabs.map((tab) => tab.id));
+  const ordered = nextTabs.filter((tab) => current.has(tab.id));
+  if (ordered.length !== tabs.length) return;
+  tabs.splice(0, tabs.length, ...ordered);
+  for (const tab of tabs) {
+    const button = tabButtons.get(tab.id);
+    const menuItem = overflowMenuItems.get(tab.id);
+    if (button) nav.insertBefore(button, moreWrap);
+    if (menuItem) moreMenu.appendChild(menuItem);
+  }
+  applySidebarTabOverflow(nav, tabs, tabButtons, overflowMenuItems, moreWrap);
 }
 
 function getSidebarTabLabel(tab: SidebarTabDefinition): string {
@@ -1787,16 +2068,8 @@ function applySidebarTabOverflow(
   if (fits()) return;
 
   moreWrap.style.display = "block";
-  const hidePriority: SidebarTabId[] = [
-    "quickRead",
-    "summary",
-    "deepRead",
-    "mindmap",
-    "chat",
-  ];
-  const orderedTabs = hidePriority
-    .map((id) => tabs.find((tab) => tab.id === id))
-    .filter((tab): tab is SidebarTabDefinition => !!tab);
+  // Collapse from the end so the leading tabs in the user's order stay visible.
+  const orderedTabs = [...tabs].reverse();
 
   for (const tab of orderedTabs) {
     if (fits()) break;
@@ -1832,6 +2105,8 @@ function renderSidebarTabPanel(
   doc: Document,
   item: Zotero.Item,
   handleOpenAIChat: (itemId: number) => Promise<void>,
+  owner: HTMLElement,
+  threadId?: string | null,
 ): void {
   switch (tabId) {
     case "summary":
@@ -1842,7 +2117,11 @@ function renderSidebarTabPanel(
         renderFullChatEntry(panel, doc, item, handleOpenAIChat);
       }
       if (isSidebarModuleEnabled("quickChat")) {
-        renderChatArea(panel, doc, item, true, { mode: "page" });
+        renderChatArea(panel, doc, item, true, {
+          mode: "page",
+          owner,
+          threadId,
+        });
       }
       break;
     case "deepRead":
@@ -1853,7 +2132,9 @@ function renderSidebarTabPanel(
       break;
     case "quickRead":
       if (isSidebarModuleEnabled("table")) {
-        renderTableSection(panel, doc, item);
+        const syncTableControls = renderTableSection(panel, doc, item);
+        const context = sidebarContexts.get(owner);
+        if (context) context.syncTableControls = syncTableControls;
       }
       if (isSidebarModuleEnabled("imageSummary")) {
         renderImageSummarySection(panel, doc, item);
@@ -2687,7 +2968,11 @@ function renderNoteSection(
     e.stopPropagation();
     try {
       // 获取当前笔记的 Markdown 内容
-      const markdownContent = await getNoteMarkdownContent(item, noteKind);
+      const markdownContent = await getNoteMarkdownContent(
+        item,
+        noteContent,
+        noteKind,
+      );
       if (!markdownContent) {
         copyBtn.textContent = "❌";
         setTimeout(() => {
@@ -2763,9 +3048,9 @@ function renderNoteSection(
     }
 
     noteHeader.addEventListener("click", () => {
-      if (isSidebarNoteEditing(item.id)) {
+      if (sidebarNoteEdits.has(noteContent)) {
         setSidebarNoteEditStatus(
-          doc,
+          noteContent,
           getString("itempane-note-editing-save-or-cancel"),
           undefined,
           noteKind,
@@ -2802,7 +3087,13 @@ function renderNoteSection(
   }
   body.appendChild(noteSection);
 
-  updateSidebarNoteEditControls(doc, "missing", "", undefined, noteKind);
+  updateSidebarNoteEditControls(
+    noteContent,
+    "missing",
+    "",
+    undefined,
+    noteKind,
+  );
 
   // 异步加载笔记内容
   loadNoteContent(doc, item, noteContent, noteKind);
@@ -2863,9 +3154,7 @@ function renderTableSection(
   body: HTMLElement,
   doc: Document,
   item: Zotero.Item,
-): void {
-  const canGenerateTable = isTableFeatureEnabled();
-
+): () => void {
   const tableSection = doc.createElement("div");
   tableSection.className = "ai-butler-table-section";
   tableSection.style.cssText = `
@@ -2955,24 +3244,16 @@ function renderTableSection(
   // 重新填表按钮
   const refillBtn = doc.createElement("button");
   refillBtn.textContent = getString("itempane-regenerate");
-  refillBtn.disabled = !canGenerateTable;
-  refillBtn.title = getString(
-    canGenerateTable
-      ? "itempane-regenerate-table"
-      : "itempane-table-generation-disabled",
-  );
   refillBtn.style.cssText = `
     padding: 2px 8px;
     border: 1px solid currentColor;
     border-radius: 3px;
     background: transparent;
-    cursor: ${canGenerateTable ? "pointer" : "not-allowed"};
     font-size: 11px;
     color: inherit;
     display: flex;
     align-items: center;
     justify-content: center;
-    opacity: ${canGenerateTable ? "0.7" : "0.4"};
     white-space: nowrap;
   `;
   refillBtn.addEventListener("mouseenter", () => {
@@ -3030,12 +3311,10 @@ function renderTableSection(
         }
       }
 
-      // 刷新内容
-      const tableContent = doc.getElementById(
-        "ai-butler-table-content",
-      ) as HTMLElement | null;
-      if (tableContent) {
-        await loadTableContent(item, tableContent);
+      // 同一文档的资料库和阅读器都有表格，不能按全局 ID 定位。
+      scheduleSidebarRefresh("table", item.id, tableContentEl);
+      if (tableContentEl.isConnected) {
+        await loadTableContent(item, tableContentEl);
       }
     } catch (err) {
       ztoolkit.log("[AI-Butler] 重新填表失败:", err);
@@ -3137,19 +3416,33 @@ function renderTableSection(
     }
   });
 
+  const hint = doc.createElement("div");
+  hint.style.cssText = "padding: 8px 10px; font-size: 12px; opacity: 0.7;";
+  const syncTableControls = () => {
+    const enabled = isTableFeatureEnabled();
+    if (refillBtn.disabled === !enabled && hint.hidden === enabled) return;
+    refillBtn.disabled = !enabled;
+    refillBtn.title = getString(
+      enabled
+        ? "itempane-regenerate-table"
+        : "itempane-table-generation-disabled",
+    );
+    refillBtn.style.cursor = enabled ? "pointer" : "not-allowed";
+    refillBtn.style.opacity = enabled ? "0.7" : "0.4";
+    refillBtn.style.background = "transparent";
+    hint.hidden = enabled;
+    hint.textContent = enabled ? "" : refillBtn.title;
+  };
+  syncTableControls();
   tableSection.appendChild(tableHeader);
-  if (!canGenerateTable) {
-    const hint = doc.createElement("div");
-    hint.textContent = getString("itempane-table-generation-disabled");
-    hint.style.cssText = "padding: 8px 10px; font-size: 12px; opacity: 0.7;";
-    tableSection.appendChild(hint);
-  }
+  tableSection.appendChild(hint);
   tableSection.appendChild(tableContentWrapper);
   tableSection.appendChild(tableResizeHandle);
   body.appendChild(tableSection);
 
   // 异步加载表格内容
   loadTableContent(item, tableContentEl);
+  return syncTableControls;
 }
 
 /**
@@ -4122,38 +4415,35 @@ function renderChatArea(
   doc: Document,
   item: Zotero.Item,
   initiallyVisible = false,
-  options: { mode?: "card" | "page" } = {},
+  options: {
+    mode?: "card" | "page";
+    owner?: HTMLElement;
+    threadId?: string | null;
+  } = {},
 ): void {
   const isPageMode = options.mode === "page";
-  const existingChat = body.querySelector("#ai-butler-inline-chat");
-  if (
-    currentChatState.isChatting &&
-    currentChatState.itemId === item.id &&
-    existingChat
-  ) {
-    return;
-  }
-  // Rebuilding the DOM while a reply is in flight is a real abort. A plain
-  // re-render keeps the saved thread instead of clearing it.
-  if (currentChatState.isChatting) {
-    currentChatState.abortController?.abort(
-      getString("itempane-quick-chat-abort-refreshed"),
+  const owner = options.owner ?? body;
+  disposeSidebarChat(owner);
+  const currentChatState = createQuickChatState(
+    item.id,
+    options.threadId ?? null,
+  );
+  let quickChatPdfLoad: {
+    controller: ChatAbortControllerLike;
+    ready: Promise<void>;
+  } | null = null;
+
+  function persistActiveQuickChatThread(): void {
+    const { threadId, conversationHistory } = currentChatState;
+    const saved = chatPersist.saveMessages(
+      item.id,
+      threadId,
+      conversationHistory,
+      currentChatState,
     );
-    currentChatState.isChatting = false;
-    currentChatState.abortController = null;
+    currentChatState.sourceMessages = saved?.messages;
   }
-  if (currentChatState.itemId !== item.id) {
-    currentChatState.itemId = item.id;
-    currentChatState.threadId = null;
-    currentChatState.conversationHistory = [];
-    currentChatState.pdfContent = "";
-    currentChatState.isBase64 = false;
-    currentChatState.relatedItems = [];
-    currentChatState.relatedMode = "summary";
-    currentChatState.relatedContextSignature = "";
-    currentChatState.relatedContextIncludedCount = 0;
-    currentChatState.savedPairIds = new Set();
-  }
+
   void ensureQuickChatKatexCss(doc);
 
   const chatArea = doc.createElement("div");
@@ -4342,10 +4632,11 @@ function renderChatArea(
   `;
 
   let quickChatBindGeneration = 0;
+  const ownsChat = () => sidebarChats.get(owner)?.state === currentChatState;
   const isBoundGeneration = (generation: number) =>
     generation === quickChatBindGeneration &&
     messagesArea.isConnected &&
-    currentChatState.itemId === item.id;
+    ownsChat();
 
   const syncQuickChatThreadControls = (): void => {
     const busy = currentChatState.isChatting;
@@ -4381,7 +4672,10 @@ function renderChatArea(
     );
   };
 
-  const renderPersistedMessages = (messages: ChatPersistMessage[]): void => {
+  const renderPersistedMessages = (
+    messages: ChatPersistMessage[],
+    generating = false,
+  ): void => {
     if (!messagesArea.isConnected || currentChatState.itemId !== item.id) {
       return;
     }
@@ -4399,19 +4693,22 @@ function renderChatArea(
         continue;
       }
       const question = message.displayContent ?? message.content ?? "";
+      let pending = false;
       let answer: ChatPersistMessage | undefined;
       if (index + 1 < list.length && list[index + 1].role === "assistant") {
         answer = list[index + 1];
         answer.pairId ||= `${currentChatState.threadId}_legacy_${index + 1}`;
         index += 2;
       } else {
-        // Earlier #457 files stored only the tagged question on an empty stop.
+        // A tagged question may be in flight in another sidebar. Older
+        // histories also use it for a stop before the first token (#457).
         if (message.pairId) {
+          pending = generating && index === list.length - 1;
           answer = {
             role: "assistant",
             pairId: message.pairId,
             content: "",
-            stopped: true,
+            stopped: !pending,
           };
         }
         index += 1;
@@ -4461,7 +4758,11 @@ function renderChatArea(
           overflow-x: hidden;
           user-select: text;
         `;
-        renderQuickChatAnswer(aiMsgDiv, answer);
+        if (pending) {
+          aiMsgDiv.textContent = getString("itempane-generating-status");
+        } else {
+          renderQuickChatAnswer(aiMsgDiv, answer);
+        }
         pairWrapper.appendChild(aiMsgDiv);
         if (answer.content)
           appendPairActions(pairWrapper, pairId, question, answer);
@@ -4496,8 +4797,8 @@ function renderChatArea(
     if (!messagesArea.isConnected || currentChatState.itemId !== item.id) {
       return;
     }
-    currentChatState.itemId = item.id;
     currentChatState.threadId = thread.id;
+    currentChatState.sourceMessages = thread.messages;
     currentChatState.conversationHistory = normalizeChatMessages(
       thread.messages,
     );
@@ -4508,7 +4809,11 @@ function renderChatArea(
         .map((message) => message.pairId!),
     );
     renderRelatedControls();
-    renderPersistedMessages(currentChatState.conversationHistory);
+    const active = activeChatTurns.get(thread);
+    renderPersistedMessages(
+      currentChatState.conversationHistory,
+      !!active && !active.signal.aborted,
+    );
     refreshThreadSelect();
     syncQuickChatThreadControls();
   };
@@ -4525,19 +4830,48 @@ function renderChatArea(
         currentChatState.threadId,
       );
       if (existing) {
+        // markPairSaved updates a message in place, even in another view.
         if (
-          currentChatState.conversationHistory.length === 0 &&
-          existing.messages.length > 0
+          currentChatState.sourceMessages !== existing.messages ||
+          existing.messages.some(
+            (message) =>
+              message.savedToNote &&
+              message.pairId &&
+              !currentChatState.savedPairIds.has(message.pairId),
+          )
         ) {
           bindThreadToState(existing);
-          return;
+        } else {
+          refreshThreadSelect();
         }
-        renderPersistedMessages(currentChatState.conversationHistory);
-        refreshThreadSelect();
         return;
       }
+      // A sibling sidebar deleted the thread. Keep a pending question in
+      // the composer instead of submitting it to the replacement thread.
+      quickChatBindGeneration++;
     }
     bindThreadToState(chatPersist.getOrCreateActiveThread(item.id));
+  };
+
+  // Validate even without a confirmation dialog. A cached panel may still
+  // show messages from before another view wrote or deleted this thread.
+  const writableThread = (): ChatPersistThread | null => {
+    if (!messagesArea.isConnected || !ownsChat()) return null;
+    const thread = chatPersist.getThread(item.id, currentChatState.threadId);
+    if (!thread || thread.messages !== currentChatState.sourceMessages) {
+      void ensureActiveThreadLoaded();
+      return null;
+    }
+    const active = activeChatTurns.get(thread);
+    if (
+      active &&
+      !active.signal.aborted &&
+      active !== currentChatState.abortController
+    ) {
+      setRelatedStatus(getString("itempane-generating-status"));
+      return null;
+    }
+    return thread;
   };
 
   newThreadBtn.addEventListener("click", async () => {
@@ -4556,7 +4890,7 @@ function renderChatArea(
   deleteThreadBtn.addEventListener("click", async () => {
     if (currentChatState.isChatting) return;
     const targetId = threadSelect.value || currentChatState.threadId;
-    if (!targetId) return;
+    if (!targetId || writableThread()?.id !== targetId) return;
     let confirmed = true;
     try {
       const win = doc.defaultView;
@@ -4574,6 +4908,7 @@ function renderChatArea(
     if (!isBoundGeneration(generation) || currentChatState.isChatting) {
       return;
     }
+    if (writableThread()?.id !== targetId) return;
     const next = chatPersist.deleteThread(item.id, targetId);
     if (next) {
       bindThreadToState(next);
@@ -4761,6 +5096,7 @@ function renderChatArea(
         opacity: 0.75;
       `;
       removeBtn.addEventListener("click", () => {
+        if (!writableThread()) return;
         currentChatState.relatedItems = currentChatState.relatedItems.filter(
           (candidate) => candidate.itemId !== ref.itemId,
         );
@@ -4840,6 +5176,7 @@ function renderChatArea(
     refs: QuickChatRelatedItemRef[],
     mode: QuickChatRelatedMode,
   ): boolean {
+    if (!writableThread()) return false;
     const validation = validateQuickChatRelatedSelection(refs, mode);
     if (!validation.ok) {
       showRelatedLimitMessage(mode);
@@ -5045,11 +5382,11 @@ function renderChatArea(
     justify-content: center;
   `;
   stopBtn.addEventListener("click", () => {
-    if (activeQuickChatRequest?.owner !== messagesArea) return;
+    if (!currentChatState.abortController) return;
     stopBtn.textContent = getString("itempane-stopping");
     stopBtn.style.background = "#9e9e9e";
     (stopBtn as HTMLButtonElement).disabled = true;
-    activeQuickChatRequest.controller.abort(getString("itempane-stop-current"));
+    currentChatState.abortController.abort(getString("itempane-stop-current"));
   });
 
   const resizeQuickChatInput = (): void => {
@@ -5066,15 +5403,9 @@ function renderChatArea(
     composer.style.boxShadow = "inset 0 1px 0 rgba(255, 255, 255, 0.06)";
   });
 
-  const startNewQuickChatConversation = async (): Promise<void> => {
-    const generation = ++quickChatBindGeneration;
-    if (!currentChatState.threadId) {
-      await chatPersist.ensureLoaded();
-      if (!isBoundGeneration(generation)) return;
-      currentChatState.threadId = chatPersist.getOrCreateActiveThread(
-        item.id,
-      ).id;
-    }
+  const startNewQuickChatConversation = (): void => {
+    if (!writableThread()) return;
+    quickChatBindGeneration++;
     currentChatState.abortController?.abort(
       getString("itempane-quick-chat-new-conversation-abort"),
     );
@@ -5109,7 +5440,7 @@ function renderChatArea(
       currentChatState.savedPairIds.size > 0 ||
       messagesArea.querySelector("[data-pair-id]") !== null;
     if (!hasConversationContent) {
-      void startNewQuickChatConversation();
+      startNewQuickChatConversation();
       return;
     }
 
@@ -5118,14 +5449,20 @@ function renderChatArea(
     );
     if (!suppressWarning) {
       const generation = quickChatBindGeneration;
+      const snapshot = currentChatState.sourceMessages;
       const confirmed = await confirmQuickChatNewConversation(doc);
-      if (!confirmed.ok || !isBoundGeneration(generation)) return;
+      if (
+        !confirmed.ok ||
+        !isBoundGeneration(generation) ||
+        currentChatState.sourceMessages !== snapshot
+      )
+        return;
       if (confirmed.suppressFutureWarning) {
         setPref("quickChatSuppressNewConversationWarning", true);
       }
     }
 
-    void startNewQuickChatConversation();
+    startNewQuickChatConversation();
   });
 
   composerTools.appendChild(openPickerBtn);
@@ -5173,8 +5510,7 @@ function renderChatArea(
   const loadPdfContentIfNeeded = (
     controller = createChatAbortController(),
   ): Promise<void> => {
-    const requestState = currentChatState;
-    if (requestState.pdfContent) {
+    if (currentChatState.pdfContent) {
       if (!messagesArea.textContent?.trim()) {
         showPdfStatus(
           `<div style="color: #4caf50; text-align: center; padding: 10px;">${getString("itempane-chat-pdf-loaded")}</div>`,
@@ -5182,20 +5518,11 @@ function renderChatArea(
       }
       return Promise.resolve();
     }
-    if (
-      quickChatPdfLoad?.owner === messagesArea &&
-      !quickChatPdfLoad.controller.signal.aborted
-    ) {
+    if (quickChatPdfLoad && !quickChatPdfLoad.controller.signal.aborted) {
       return quickChatPdfLoad.ready;
     }
-    quickChatPdfLoad?.controller.abort(
-      getString("itempane-quick-chat-abort-refreshed"),
-    );
     const isCurrentLoad = () =>
-      !controller.signal.aborted &&
-      currentChatState === requestState &&
-      currentChatState.itemId === item.id &&
-      messagesArea.isConnected;
+      !controller.signal.aborted && ownsChat() && messagesArea.isConnected;
 
     const ready = (async () => {
       try {
@@ -5243,7 +5570,7 @@ function renderChatArea(
           quickChatPdfLoad = null;
       }
     })();
-    quickChatPdfLoad = { owner: messagesArea, controller, ready };
+    quickChatPdfLoad = { controller, ready };
     return ready;
   };
 
@@ -5261,14 +5588,6 @@ function renderChatArea(
     setQuickChatButtonActive(quickChatBtn, false);
   };
 
-  const previousToggleListener = quickChatToggleListeners.get(body);
-  if (previousToggleListener) {
-    body.removeEventListener(
-      "ai-butler-toggle-inline-chat",
-      previousToggleListener,
-    );
-  }
-
   const toggleListener: EventListener = (event: Event) => {
     const detail = (
       event as CustomEvent<{ button?: HTMLButtonElement | undefined }>
@@ -5281,7 +5600,17 @@ function renderChatArea(
     }
   };
   body.addEventListener("ai-butler-toggle-inline-chat", toggleListener);
-  quickChatToggleListeners.set(body, toggleListener);
+  sidebarChats.set(owner, {
+    state: currentChatState,
+    sync: ensureActiveThreadLoaded,
+    dispose() {
+      quickChatBindGeneration++;
+      body.removeEventListener("ai-butler-toggle-inline-chat", toggleListener);
+      const reason = getString("itempane-quick-chat-abort-refreshed");
+      currentChatState.abortController?.abort(reason);
+      quickChatPdfLoad?.controller.abort(reason);
+    },
+  });
 
   void ensureActiveThreadLoaded();
   syncQuickChatThreadControls();
@@ -5308,12 +5637,13 @@ function renderChatArea(
     )
       return;
 
+    const thread = writableThread();
+    if (!thread) return;
     currentChatState.isChatting = true;
     syncQuickChatThreadControls();
     // A send during preload takes ownership of the same extraction and its signal.
     currentChatState.abortController =
-      quickChatPdfLoad?.owner === messagesArea &&
-      !quickChatPdfLoad.controller.signal.aborted
+      quickChatPdfLoad && !quickChatPdfLoad.controller.signal.aborted
         ? quickChatPdfLoad.controller
         : createChatAbortController();
     const requestState = currentChatState;
@@ -5321,12 +5651,8 @@ function renderChatArea(
     const requestItemId = currentChatState.itemId;
     const requestThreadId = currentChatState.threadId;
     const requestContext = cloneChatContext(requestState);
-    activeQuickChatRequest = {
-      owner: messagesArea,
-      controller: requestController,
-    };
     const isCurrentRequest = (): boolean =>
-      currentChatState === requestState &&
+      ownsChat() &&
       currentChatState.threadId === requestThreadId &&
       currentChatState.abortController === requestController;
     const canContinue = (): boolean => {
@@ -5467,6 +5793,9 @@ function renderChatArea(
         answer,
         answer && !answer.stopped ? requestContext : undefined,
       );
+      if (saved && currentChatState.threadId === requestThreadId) {
+        currentChatState.sourceMessages = thread.messages;
+      }
       const history = currentChatState.conversationHistory;
       const last = history[history.length - 1];
       if (
@@ -5506,6 +5835,7 @@ function renderChatArea(
     };
 
     try {
+      activeChatTurns.set(thread, requestController);
       persistActiveQuickChatThread();
       requestController.signal.addEventListener?.("abort", recordStoppedTurn, {
         once: true,
@@ -5623,8 +5953,8 @@ function renderChatArea(
       );
       streamRenderer.dispose();
       const stateIsCurrent = isCurrentRequest();
-      if (activeQuickChatRequest?.controller === requestController) {
-        activeQuickChatRequest = null;
+      if (activeChatTurns.get(thread) === requestController) {
+        activeChatTurns.delete(thread);
       }
       if (stateIsCurrent) {
         currentChatState.isChatting = false;
@@ -5646,7 +5976,16 @@ function renderChatArea(
         (stopBtn as HTMLButtonElement).disabled = false;
         (inputBox as HTMLTextAreaElement).disabled = false;
         // 只有当前请求才抢焦点：过期请求不得打断用户（#427）。
-        if (stateIsCurrent && messagesArea.isConnected) inputBox.focus();
+        const selected = getSelectedSidebarContext();
+        if (
+          stateIsCurrent &&
+          messagesArea.isConnected &&
+          selected?.body === owner
+        ) {
+          inputBox.focus();
+        } else if (selected?.itemId === item.id && selected.body !== owner) {
+          void sidebarChats.get(selected.body)?.sync();
+        }
       }
     }
   });
@@ -5994,7 +6333,7 @@ async function saveChatPairToNote(
     metadata,
     sourceLabel,
   });
-  scheduleSidebarRefresh("deepRead");
+  scheduleSidebarRefresh("deepRead", item.id);
 }
 
 /**
@@ -6120,50 +6459,79 @@ export function getSidebarMetadataSelectionKey(
   return `${kind}:${itemId}:${noteId}`;
 }
 
-function getSelectedMetadataBlockIndex(
-  doc: Document,
-  blockCount: number,
-  kind: AiNoteKind = "summary",
-): number {
-  const metadataSelector = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-selector", kind),
-  ) as HTMLSelectElement | null;
-  const requested = Number(
-    metadataSelector?.dataset.selectedIndex || metadataSelector?.value || "",
-  );
-  if (Number.isInteger(requested) && requested >= 0 && requested < blockCount) {
-    return requested;
+/** Resolve only the version this pane displayed when the action started. */
+async function resolveSidebarNoteAction(
+  item: Zotero.Item,
+  noteContent: HTMLElement,
+  kind: AiNoteKind,
+) {
+  const view = sidebarNoteViews.get(noteContent);
+  if (!view?.selection || view.loading) return null;
+  const { noteId, blockId } = view.selection;
+  const resolved = await resolveSidebarSummaryNote(item, kind);
+  if (
+    !noteContent.isConnected ||
+    sidebarNoteViews.get(noteContent) !== view ||
+    sidebarNoteEdits.has(noteContent)
+  )
+    return null;
+
+  if (resolved?.note.id === noteId) {
+    const blocks = getDisplaySummaryBlocks(
+      LLMNoteMetadataService.parseSummaryBlocks(resolved.rawHtml),
+    );
+    const matches = blocks.filter((block) => block.blockId === blockId);
+    if (matches.length === 1 || (blockId === null && blocks.length === 0)) {
+      return { ...resolved, selectedBlock: matches[0], view };
+    }
   }
-  return Math.max(0, blockCount - 1);
+
+  // Never apply the original click to a fallback version after reloading.
+  const doc = noteContent.ownerDocument;
+  if (doc) await loadNoteContent(doc, item, noteContent, kind);
+  setSidebarNoteEditStatus(
+    noteContent,
+    getString("itempane-note-selection-changed"),
+    "#d32f2f",
+    kind,
+  );
+  return null;
 }
 
 function hideSidebarMetadataMenu(
-  doc: Document,
+  noteContent: HTMLElement,
   kind: AiNoteKind = "summary",
 ): void {
-  const menu = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-menu", kind),
-  ) as HTMLElement | null;
+  const menu = getNoteControl<HTMLElement>(
+    noteContent,
+    "ai-butler-note-metadata-menu",
+    kind,
+  );
   if (menu) menu.style.display = "none";
 }
 
 function hideSidebarMetadataPicker(
-  doc: Document,
+  noteContent: HTMLElement,
   kind: AiNoteKind = "summary",
 ): void {
-  const picker = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-picker", kind),
-  ) as HTMLElement | null;
-  const selector = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-selector", kind),
-  ) as HTMLSelectElement | null;
-  const menu = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-menu", kind),
-  ) as HTMLElement | null;
+  const picker = getNoteControl<HTMLElement>(
+    noteContent,
+    "ai-butler-note-metadata-picker",
+    kind,
+  );
+  const selector = getNoteControl<HTMLSelectElement>(
+    noteContent,
+    "ai-butler-note-metadata-selector",
+    kind,
+  );
+  const menu = getNoteControl<HTMLElement>(
+    noteContent,
+    "ai-butler-note-metadata-menu",
+    kind,
+  );
   if (selector) {
     selector.innerHTML = "";
     selector.onchange = null;
-    delete selector.dataset.selectedIndex;
   }
   if (menu) {
     menu.innerHTML = "";
@@ -6184,15 +6552,17 @@ function getSummaryBlockShortLabel(
 }
 
 function updateSidebarMetadataButtonLabel(
-  doc: Document,
+  noteContent: HTMLElement,
   kind: AiNoteKind,
   selectedIndex: number,
   total: number,
   block: ReturnType<typeof LLMNoteMetadataService.parseSummaryBlocks>[number],
 ): void {
-  const button = doc.getElementById(
-    getSidebarNoteElementId("ai-butler-note-metadata-button", kind),
-  ) as HTMLButtonElement | null;
+  const button = getNoteControl<HTMLButtonElement>(
+    noteContent,
+    "ai-butler-note-metadata-button",
+    kind,
+  );
   if (!button) return;
 
   button.textContent = getString("itempane-note-selector-label", {
@@ -6347,48 +6717,32 @@ async function startSidebarNoteEdit(
   noteContent: HTMLElement,
 ): Promise<void> {
   try {
-    if (sidebarNoteEditState?.isSaving) return;
+    if (sidebarNoteEdits.has(noteContent)) return;
 
     const noteKind = getNoteKindFromElement(noteContent);
-    const resolvedNote = await resolveSidebarSummaryNote(item, noteKind);
-    if (!resolvedNote) {
-      updateSidebarNoteEditControls(
-        doc,
-        "missing",
-        getString("itempane-note-no-editable-note"),
-        undefined,
-        noteKind,
-      );
-      return;
-    }
-
-    const rawNoteHtml = resolvedNote.rawHtml;
-    const summaryBlocks = getDisplaySummaryBlocks(
-      LLMNoteMetadataService.parseSummaryBlocks(rawNoteHtml),
+    const resolvedNote = await resolveSidebarNoteAction(
+      item,
+      noteContent,
+      noteKind,
     );
-    const selectedBlockIndex =
-      summaryBlocks.length > 0
-        ? getSelectedMetadataBlockIndex(doc, summaryBlocks.length, noteKind)
-        : -1;
-    const selectedBlock =
-      selectedBlockIndex >= 0 ? summaryBlocks[selectedBlockIndex] : null;
+    if (!resolvedNote || sidebarNoteEdits.has(noteContent)) return;
+    const { rawHtml: rawNoteHtml, selectedBlock } = resolvedNote;
     const editableHtml = LLMNoteMetadataService.stripSidebarMetadata(
       selectedBlock ? selectedBlock.content : rawNoteHtml,
     );
     const safeEditableHtml = normalizeHtmlFragmentForXhtml(doc, editableHtml);
 
-    sidebarNoteEditState = {
+    sidebarNoteEdits.set(noteContent, {
       itemId: item.id,
       noteId: resolvedNote.note.id,
       noteKind,
       blockId: selectedBlock?.blockId || null,
-      selectedBlockIndex,
       originalRawHtml: rawNoteHtml,
       originalDateModified: String(
         (resolvedNote.note as any).dateModified || "",
       ),
       isSaving: false,
-    };
+    });
 
     noteContent.innerHTML = safeEditableHtml || "<p><br/></p>";
     noteContent.contentEditable = "true";
@@ -6399,7 +6753,7 @@ async function startSidebarNoteEdit(
     noteContent.style.borderRadius = "4px";
     noteContent.style.minHeight = "100%";
     updateSidebarNoteEditControls(
-      doc,
+      noteContent,
       "editing",
       getString("itempane-note-editing"),
       undefined,
@@ -6414,7 +6768,7 @@ async function startSidebarNoteEdit(
   } catch (err: any) {
     ztoolkit.log("[AI-Butler] 进入侧边栏笔记编辑失败:", err);
     updateSidebarNoteEditControls(
-      doc,
+      noteContent,
       "preview",
       getString("itempane-note-edit-failed", {
         args: { message: String(err?.message || err) },
@@ -6430,13 +6784,13 @@ async function saveSidebarNoteEdit(
   item: Zotero.Item,
   noteContent: HTMLElement,
 ): Promise<void> {
-  const editState = sidebarNoteEditState;
+  const editState = sidebarNoteEdits.get(noteContent);
   if (!editState || editState.itemId !== item.id || editState.isSaving) return;
   const noteKind = editState.noteKind;
 
   editState.isSaving = true;
   updateSidebarNoteEditControls(
-    doc,
+    noteContent,
     "saving",
     getString("itempane-note-saving"),
     undefined,
@@ -6487,11 +6841,11 @@ async function saveSidebarNoteEdit(
 
     (latestNote as any).setNote(nextHtml);
     await (latestNote as any).saveTx();
+    scheduleSidebarRefresh(noteKind, item.id, noteContent);
 
-    sidebarNoteEditState = null;
-    resetSidebarNoteContentEditMode(noteContent);
+    if (finishSidebarNoteEdit(noteContent, editState)) return;
     updateSidebarNoteEditControls(
-      doc,
+      noteContent,
       "preview",
       getString("itempane-note-saved"),
       "#4caf50",
@@ -6500,21 +6854,21 @@ async function saveSidebarNoteEdit(
     noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
     await loadNoteContent(doc, item, noteContent, noteKind);
     setSidebarNoteEditStatus(
-      doc,
+      noteContent,
       getString("itempane-note-saved"),
       "#4caf50",
       noteKind,
     );
     setTimeout(() => {
-      if (!isSidebarNoteEditing(item.id)) {
-        setSidebarNoteEditStatus(doc, "", undefined, noteKind);
+      if (!sidebarNoteEdits.has(noteContent)) {
+        setSidebarNoteEditStatus(noteContent, "", undefined, noteKind);
       }
     }, 1500);
   } catch (err: any) {
     ztoolkit.log("[AI-Butler] 保存侧边栏笔记失败:", err);
     editState.isSaving = false;
     updateSidebarNoteEditControls(
-      doc,
+      noteContent,
       "editing",
       err?.message || getString("itempane-note-save-failed"),
       "#d32f2f",
@@ -6528,14 +6882,13 @@ function cancelSidebarNoteEdit(
   item: Zotero.Item,
   noteContent: HTMLElement,
 ): void {
-  const editState = sidebarNoteEditState;
+  const editState = sidebarNoteEdits.get(noteContent);
   if (!editState || editState.itemId !== item.id || editState.isSaving) return;
   const noteKind = editState.noteKind;
 
-  sidebarNoteEditState = null;
-  resetSidebarNoteContentEditMode(noteContent);
+  if (finishSidebarNoteEdit(noteContent, editState)) return;
   updateSidebarNoteEditControls(
-    doc,
+    noteContent,
     "preview",
     getString("itempane-note-cancelled"),
     undefined,
@@ -6550,9 +6903,9 @@ async function deleteSidebarSummaryBlock(
   item: Zotero.Item,
   noteContent: HTMLElement,
 ): Promise<void> {
-  if (isSidebarNoteEditing(item.id)) {
+  if (sidebarNoteEdits.has(noteContent)) {
     setSidebarNoteEditStatus(
-      doc,
+      noteContent,
       getString("itempane-note-editing-cannot-delete"),
       "#d32f2f",
       getNoteKindFromElement(noteContent),
@@ -6562,24 +6915,16 @@ async function deleteSidebarSummaryBlock(
 
   try {
     const noteKind = getNoteKindFromElement(noteContent);
-    const resolvedNote = await resolveSidebarSummaryNote(item, noteKind);
-    if (!resolvedNote) {
-      updateSidebarNoteEditControls(
-        doc,
-        "missing",
-        getString("itempane-note-no-deletable-note"),
-        undefined,
-        noteKind,
-      );
-      return;
-    }
-
-    const summaryBlocks = getDisplaySummaryBlocks(
-      LLMNoteMetadataService.parseSummaryBlocks(resolvedNote.rawHtml),
+    const resolvedNote = await resolveSidebarNoteAction(
+      item,
+      noteContent,
+      noteKind,
     );
-    if (summaryBlocks.length === 0) {
+    if (!resolvedNote) return;
+    const { selectedBlock } = resolvedNote;
+    if (!selectedBlock) {
       updateSidebarNoteEditControls(
-        doc,
+        noteContent,
         "missing",
         getString("itempane-note-no-deletable-summary"),
         undefined,
@@ -6588,12 +6933,6 @@ async function deleteSidebarSummaryBlock(
       return;
     }
 
-    const selectedBlockIndex = getSelectedMetadataBlockIndex(
-      doc,
-      summaryBlocks.length,
-      noteKind,
-    );
-    const selectedBlock = summaryBlocks[selectedBlockIndex];
     const label =
       LLMNoteMetadataService.formatSummaryBlockSelectorLabel(selectedBlock);
     const ok = Services.prompt.confirm(
@@ -6604,6 +6943,12 @@ async function deleteSidebarSummaryBlock(
     if (!ok) return;
 
     const latestNote = await Zotero.Items.getAsync(resolvedNote.note.id);
+    if (
+      !noteContent.isConnected ||
+      sidebarNoteViews.get(noteContent) !== resolvedNote.view ||
+      sidebarNoteEdits.has(noteContent)
+    )
+      return;
     if (!latestNote) {
       throw new Error(getString("itempane-note-edit-missing"));
     }
@@ -6612,10 +6957,11 @@ async function deleteSidebarSummaryBlock(
     const latestBlocks = getDisplaySummaryBlocks(
       LLMNoteMetadataService.parseSummaryBlocks(latestHtml),
     );
-    const latestBlock = latestBlocks.find(
+    const matches = latestBlocks.filter(
       (block) => block.blockId === selectedBlock.blockId,
     );
-    if (!latestBlock) {
+    const [latestBlock] = matches;
+    if (matches.length !== 1 || latestBlock.content !== selectedBlock.content) {
       throw new Error(getString("itempane-note-delete-structure-changed"));
     }
 
@@ -6625,11 +6971,12 @@ async function deleteSidebarSummaryBlock(
     );
     if (!LLMNoteMetadataService.hasSummaryBlocks(nextHtml)) {
       await (latestNote as any).eraseTx?.();
-      hideSidebarMetadataPicker(doc, noteKind);
+      scheduleSidebarRefresh(noteKind, item.id, noteContent);
+      hideSidebarMetadataPicker(noteContent, noteKind);
       noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
       await loadNoteContent(doc, item, noteContent, noteKind);
       setSidebarNoteEditStatus(
-        doc,
+        noteContent,
         getString("itempane-note-deleted-kind", {
           args: { kind: getSidebarNoteKindLabel(noteKind) },
         }),
@@ -6642,22 +6989,22 @@ async function deleteSidebarSummaryBlock(
     (latestNote as any).setNote(nextHtml);
     await (latestNote as any).saveTx();
 
-    const remainingCount = getDisplaySummaryBlocks(
+    scheduleSidebarRefresh(noteKind, item.id, noteContent);
+    const remaining = getDisplaySummaryBlocks(
       LLMNoteMetadataService.parseSummaryBlocks(nextHtml),
-    ).length;
-    const selector = doc.getElementById(
-      getSidebarNoteElementId("ai-butler-note-metadata-selector", noteKind),
-    ) as HTMLSelectElement | null;
-    if (selector) {
-      selector.dataset.selectedIndex = String(
-        Math.min(selectedBlockIndex, Math.max(0, remainingCount - 1)),
-      );
-    }
+    );
+    const nextBlock =
+      remaining[
+        Math.min(latestBlocks.indexOf(latestBlock), remaining.length - 1)
+      ];
 
     noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-status-refreshing")}</div>`;
-    await loadNoteContent(doc, item, noteContent, noteKind);
+    await loadNoteContent(doc, item, noteContent, noteKind, {
+      noteId: resolvedNote.note.id,
+      blockId: nextBlock?.blockId ?? null,
+    });
     setSidebarNoteEditStatus(
-      doc,
+      noteContent,
       getString("itempane-note-deleted-current-summary"),
       "#4caf50",
       noteKind,
@@ -6665,7 +7012,7 @@ async function deleteSidebarSummaryBlock(
   } catch (err: any) {
     ztoolkit.log("[AI-Butler] 删除侧边栏总结失败:", err);
     updateSidebarNoteEditControls(
-      doc,
+      noteContent,
       "preview",
       err?.message || getString("itempane-note-delete-failed"),
       "#d32f2f",
@@ -6682,37 +7029,60 @@ async function loadNoteContent(
   item: Zotero.Item,
   noteContent: HTMLElement,
   noteKind: AiNoteKind = "summary",
+  preferred?: SidebarNoteSelection,
 ): Promise<void> {
-  try {
-    if (isSidebarNoteEditing(item.id)) {
-      setSidebarNoteEditStatus(
-        doc,
-        getString("itempane-note-editing-skip-refresh"),
-        undefined,
-        noteKind,
-      );
-      return;
-    }
+  if (sidebarNoteEdits.has(noteContent)) {
+    setSidebarNoteEditStatus(
+      noteContent,
+      getString("itempane-note-editing-skip-refresh"),
+      undefined,
+      noteKind,
+    );
+    return;
+  }
 
+  const view = {
+    selection: preferred ?? sidebarNoteViews.get(noteContent)?.selection,
+    loading: true,
+  };
+  sidebarNoteViews.set(noteContent, view);
+  const isCurrent = () =>
+    noteContent.isConnected &&
+    sidebarNoteViews.get(noteContent) === view &&
+    !sidebarNoteEdits.has(noteContent);
+  try {
     resetSidebarNoteContentEditMode(noteContent);
     let aiNoteContent = "";
     const resolvedNote = await resolveSidebarSummaryNote(item, noteKind);
 
-    if (!noteContent.isConnected || isSidebarNoteEditing(item.id)) return;
+    if (!isCurrent()) return;
 
     if (!resolvedNote) {
-      hideSidebarMetadataPicker(doc, noteKind);
+      view.selection = undefined;
+      hideSidebarMetadataPicker(noteContent, noteKind);
       noteContent.innerHTML = `
         <div style="text-align: center; color: #9e9e9e; padding: 16px;">
           <div style="font-size: 24px; margin-bottom: 8px;">📄</div>
           <div>${getString("itempane-note-empty-kind", { args: { kind: getSidebarNoteKindLabel(noteKind) } })}</div>
         </div>
       `;
-      updateSidebarNoteEditControls(doc, "missing", "", undefined, noteKind);
+      updateSidebarNoteEditControls(
+        noteContent,
+        "missing",
+        "",
+        undefined,
+        noteKind,
+      );
       return;
     }
 
-    updateSidebarNoteEditControls(doc, "preview", "", undefined, noteKind);
+    updateSidebarNoteEditControls(
+      noteContent,
+      "preview",
+      "",
+      undefined,
+      noteKind,
+    );
     let rawNoteHtml: string = resolvedNote.rawHtml;
     const guardedNoteHtml = addZoteroNoteOverflowGuards(rawNoteHtml);
     if (guardedNoteHtml !== rawNoteHtml) {
@@ -6724,33 +7094,35 @@ async function loadNoteContent(
         ztoolkit.log("[AI-Butler] 修复 AI 笔记溢出样式失败:", error);
       }
     }
-    if (!noteContent.isConnected || isSidebarNoteEditing(item.id)) return;
+    if (!isCurrent()) return;
     const summaryBlocks = getDisplaySummaryBlocks(
       LLMNoteMetadataService.parseSummaryBlocks(rawNoteHtml),
     );
-    let selectedBlockIndex = resolveDefaultSummaryBlockIndex(
+    const noteId = resolvedNote.note.id;
+    const selectedBlockIndex = resolveDefaultSummaryBlockIndex(
       summaryBlocks,
-      getSavedSidebarSummaryBlockId(item.id, resolvedNote.note.id, noteKind),
+      view.selection?.noteId === noteId
+        ? view.selection.blockId
+        : getSavedSidebarSummaryBlockId(item.id, noteId, noteKind),
     );
-    const metadataSelector = doc.getElementById(
-      getSidebarNoteElementId("ai-butler-note-metadata-selector", noteKind),
-    ) as HTMLSelectElement | null;
+    const selectedBlock = summaryBlocks[selectedBlockIndex];
+    view.selection = { noteId, blockId: selectedBlock?.blockId ?? null };
+    const metadataSelector = getNoteControl<HTMLSelectElement>(
+      noteContent,
+      "ai-butler-note-metadata-selector",
+      noteKind,
+    );
     if (metadataSelector && summaryBlocks.length > 0) {
-      const metadataPicker = doc.getElementById(
-        getSidebarNoteElementId("ai-butler-note-metadata-picker", noteKind),
-      ) as HTMLElement | null;
-      const metadataMenu = doc.getElementById(
-        getSidebarNoteElementId("ai-butler-note-metadata-menu", noteKind),
-      ) as HTMLElement | null;
-      const requested = Number(metadataSelector.dataset.selectedIndex || "");
-      if (
-        Number.isInteger(requested) &&
-        requested >= 0 &&
-        requested < summaryBlocks.length
-      ) {
-        selectedBlockIndex = requested;
-      }
-
+      const metadataPicker = getNoteControl<HTMLElement>(
+        noteContent,
+        "ai-butler-note-metadata-picker",
+        noteKind,
+      );
+      const metadataMenu = getNoteControl<HTMLElement>(
+        noteContent,
+        "ai-butler-note-metadata-menu",
+        noteKind,
+      );
       metadataSelector.innerHTML = "";
       metadataSelector.onchange = null;
       if (metadataMenu) {
@@ -6758,11 +7130,9 @@ async function loadNoteContent(
       }
 
       const selectSummaryBlock = (index: number) => {
-        if (isSidebarNoteEditing(item.id)) {
-          metadataSelector.value =
-            metadataSelector.dataset.selectedIndex || metadataSelector.value;
+        if (sidebarNoteEdits.has(noteContent)) {
           setSidebarNoteEditStatus(
-            doc,
+            noteContent,
             getString("itempane-note-editing-cannot-switch-model"),
             undefined,
             noteKind,
@@ -6770,35 +7140,27 @@ async function loadNoteContent(
           return;
         }
         const selected = summaryBlocks[index];
-        if (!selected) return;
-        metadataSelector.value = String(index);
-        metadataSelector.dataset.selectedIndex = String(index);
+        if (!selected || !isCurrent()) return;
+        metadataSelector.value = selected.blockId;
         saveSidebarSummaryBlockSelection(
           item.id,
           resolvedNote.note.id,
           noteKind,
           selected.blockId,
         );
-        hideSidebarMetadataMenu(doc, noteKind);
+        hideSidebarMetadataMenu(noteContent, noteKind);
         updateSidebarMetadataButtonLabel(
-          doc,
+          noteContent,
           noteKind,
           index,
           summaryBlocks.length,
           selected,
         );
-        const contentEl = doc.getElementById(
-          getSidebarNoteElementId("ai-butler-note-content", noteKind),
-        ) as HTMLElement | null;
-        if (contentEl) {
-          contentEl.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-note-switching-model")}</div>`;
-          void loadNoteContent(
-            doc,
-            item,
-            contentEl,
-            getNoteKindFromElement(contentEl),
-          );
-        }
+        noteContent.innerHTML = `<div style="color: #999; text-align: center; padding: 10px;">${getString("itempane-note-switching-model")}</div>`;
+        void loadNoteContent(doc, item, noteContent, noteKind, {
+          noteId,
+          blockId: selected.blockId,
+        });
       };
 
       summaryBlocks.forEach((block, index) => {
@@ -6806,7 +7168,7 @@ async function loadNoteContent(
           LLMNoteMetadataService.formatSummaryBlockSelectorLabel(block);
         const tooltip = LLMNoteMetadataService.formatSummaryBlockTooltip(block);
         const option = doc.createElement("option");
-        option.value = String(index);
+        option.value = block.blockId;
         option.textContent = label;
         option.title = tooltip;
         metadataSelector.appendChild(option);
@@ -6861,35 +7223,24 @@ async function loadNoteContent(
         }
       });
 
-      metadataSelector.value = String(selectedBlockIndex);
-      metadataSelector.dataset.selectedIndex = String(selectedBlockIndex);
-      metadataSelector.title = LLMNoteMetadataService.formatSummaryBlockTooltip(
-        summaryBlocks[selectedBlockIndex],
-      );
+      metadataSelector.value = selectedBlock.blockId;
+      metadataSelector.title =
+        LLMNoteMetadataService.formatSummaryBlockTooltip(selectedBlock);
       if (metadataPicker) {
         metadataPicker.style.display = "inline-flex";
       }
       updateSidebarMetadataButtonLabel(
-        doc,
+        noteContent,
         noteKind,
         selectedBlockIndex,
         summaryBlocks.length,
-        summaryBlocks[selectedBlockIndex],
-      );
-      saveSidebarSummaryBlockSelection(
-        item.id,
-        resolvedNote.note.id,
-        noteKind,
-        summaryBlocks[selectedBlockIndex].blockId,
+        selectedBlock,
       );
     } else {
-      hideSidebarMetadataPicker(doc, noteKind);
+      hideSidebarMetadataPicker(noteContent, noteKind);
     }
 
-    aiNoteContent =
-      summaryBlocks.length > 0
-        ? summaryBlocks[selectedBlockIndex].content
-        : rawNoteHtml;
+    aiNoteContent = selectedBlock?.content ?? rawNoteHtml;
     aiNoteContent = LLMNoteMetadataService.stripSidebarMetadata(aiNoteContent);
 
     // 加载主题 CSS
@@ -6898,7 +7249,7 @@ async function loadNoteContent(
     const katexCss = await themeManager.loadKatexCss();
     const adaptedCss = themeManager.adaptCssForSidebar(themeCss);
 
-    if (!noteContent.isConnected || isSidebarNoteEditing(item.id)) return;
+    if (!isCurrent()) return;
 
     // 注入样式
     let styleEl = doc.getElementById(
@@ -7289,8 +7640,12 @@ async function loadNoteContent(
       noteContent.innerHTML = sanitizedContent;
     }
   } catch (err: any) {
+    if (!isCurrent()) return;
+    view.selection = undefined;
     ztoolkit.log("[AI-Butler] 加载笔记失败:", err);
     noteContent.innerHTML = `<div style="color: #d32f2f; padding: 10px;">${getString("itempane-note-load-failed", { args: { message: escapeHtmlForChat(err.message) } })}</div>`;
+  } finally {
+    view.loading = false;
   }
 }
 
@@ -7804,24 +8159,17 @@ function openImageOverlayFallback(doc: Document, imageDataUri: string): void {
  */
 async function getNoteMarkdownContent(
   item: Zotero.Item,
+  noteContent: HTMLElement,
   noteKind: AiNoteKind = "summary",
 ): Promise<string | null> {
   try {
-    const resolvedNote = await resolveSidebarSummaryNote(item, noteKind);
-    if (!resolvedNote) {
-      return null;
-    }
-
-    const doc = Zotero.getMainWindow().document;
-    const summaryBlocks = LLMNoteMetadataService.parseSummaryBlocks(
-      resolvedNote.rawHtml,
+    const resolvedNote = await resolveSidebarNoteAction(
+      item,
+      noteContent,
+      noteKind,
     );
-    const selectedBlockIndex =
-      summaryBlocks.length > 0
-        ? getSelectedMetadataBlockIndex(doc, summaryBlocks.length, noteKind)
-        : -1;
-    const selectedBlock =
-      selectedBlockIndex >= 0 ? summaryBlocks[selectedBlockIndex] : null;
+    if (!resolvedNote) return null;
+    const { selectedBlock } = resolvedNote;
     const noteHtml: string = LLMNoteMetadataService.stripSidebarMetadata(
       selectedBlock ? selectedBlock.content : resolvedNote.rawHtml,
     );
@@ -8033,4 +8381,8 @@ async function copyToClipboard(doc: Document, text: string): Promise<void> {
   }
 }
 
-export default { registerItemPaneSection, refreshCurrentItemPaneSection };
+export default {
+  registerItemPaneSection,
+  refreshCurrentItemPaneSection,
+  applySidebarSettingsChange,
+};

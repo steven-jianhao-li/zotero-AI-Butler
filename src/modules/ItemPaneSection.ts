@@ -3284,19 +3284,9 @@ function renderTableSection(
         getPref("tableFillPrompt" as any) as string,
       );
 
-      // 先删除已有 AI-Table 笔记
-      const noteIDs = (item as any).getNotes?.() || [];
-      for (const nid of noteIDs) {
-        const note = await Zotero.Items.getAsync(nid);
-        if (!note) continue;
-        const tags: Array<{ tag: string }> = (note as any).getTags?.() || [];
-        if (tags.some((t) => t.tag === "AI-Table")) {
-          await note.eraseTx();
-          break;
-        }
-      }
-
-      // 找到 PDF 附件
+      // 生成期间保留旧表，并在事务内校验是否已被其他窗口修改。
+      const originalTable = await LiteratureReviewService.findTableNote(item);
+      let saved = false;
       const attachmentIDs = (item as any).getAttachments?.() || [];
       for (const attId of attachmentIDs) {
         const att = await Zotero.Items.getAsync(attId);
@@ -3307,10 +3297,19 @@ function renderTableSection(
             tableTemplate,
             fillPrompt,
           );
-          await LiteratureReviewService.saveTableNote(item, table);
+          await LiteratureReviewService.saveTableNote(
+            item,
+            table,
+            true,
+            undefined,
+            originalTable ?? "",
+          );
+          saved = true;
           break;
         }
       }
+
+      if (!saved) throw new Error(getString("task-error-no-pdf-short"));
 
       // 同一文档的资料库和阅读器都有表格，不能按全局 ID 定位。
       scheduleSidebarRefresh("table", item.id, tableContentEl);
@@ -3319,6 +3318,14 @@ function renderTableSection(
       }
     } catch (err) {
       ztoolkit.log("[AI-Butler] 重新填表失败:", err);
+      new ztoolkit.ProgressWindow(getString("itempane-regenerate"))
+        .createLine({
+          text: getString("table-fill-failed", {
+            args: { error: err instanceof Error ? err.message : String(err) },
+          }),
+          type: "fail",
+        })
+        .show();
     } finally {
       refillBtn.textContent = getString("itempane-regenerate");
       refillBtn.style.pointerEvents = "auto";

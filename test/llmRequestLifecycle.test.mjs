@@ -21,6 +21,7 @@ const compiled = await build({
       export { NoteGenerator } from './src/modules/noteGenerator';
       export { ContentExtractor } from './src/modules/contentExtractor';
       export { PDFExtractor } from './src/modules/pdfExtractor';
+      export { MindmapService } from './src/modules/mindmapService';
       export { config } from './package.json';
     `,
     resolveDir: process.cwd(),
@@ -659,4 +660,39 @@ test("round-robin chat rechecks preloaded PDFs against every endpoint's extracti
     }
   }
   assert.equal(calls.length, 3);
+});
+
+test("a mind map replacement saves before erasing the original in one transaction", async (t) => {
+  const h = host(t);
+  const events = [];
+  let fail = true;
+  h.globals.Zotero.DB = {
+    executeTransaction: async (work) => {
+      events.push("begin");
+      await work();
+      events.push("commit");
+    },
+  };
+  h.MindmapService.findExistingMindmapNote = async () => ({
+    erase: async () => events.push("erase"),
+  });
+  h.globals.Zotero.Item = class {
+    setNote() {}
+    addTag() {}
+    async save() {
+      events.push("save");
+      if (fail) throw new Error("database full");
+    }
+  };
+  const replace = () =>
+    h.MindmapService.createMindmapNote(
+      { id: 7, libraryID: 1, getField: () => "Paper" },
+      "# Revised",
+    );
+  await assert.rejects(replace(), /database full/);
+  assert.deepEqual(events, ["begin", "save"]);
+  events.length = 0;
+  fail = false;
+  await replace();
+  assert.deepEqual(events, ["begin", "save", "erase", "commit"]);
 });

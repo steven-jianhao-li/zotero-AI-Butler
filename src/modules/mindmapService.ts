@@ -266,12 +266,6 @@ export class MindmapService {
     mindmapMarkdown: string,
     metadata?: LLMNoteMetadata | null,
   ): Promise<Zotero.Item> {
-    // 查找并删除已有的思维导图笔记
-    const existingNote = await this.findExistingMindmapNote(item);
-    if (existingNote) {
-      await existingNote.eraseTx();
-    }
-
     // 构建笔记标题（限制长度）
     const itemTitle = item.getField("title") as string;
     const maxTitleLength = 50;
@@ -306,7 +300,11 @@ export class MindmapService {
     // 添加标签 - 只使用 AI-Mindmap 标签，不添加 AI-Generated 避免与普通笔记混淆
     note.addTag("AI-Mindmap", 0);
 
-    await note.saveTx();
+    await Zotero.DB.executeTransaction(async () => {
+      const existingNote = await this.findExistingMindmapNote(item);
+      await note.save();
+      if (existingNote) await existingNote.erase();
+    });
 
     ztoolkit.log(`[AI-Butler] 思维导图笔记已创建: ${noteTitle}`);
 

@@ -978,6 +978,19 @@ test("reloading a preview keeps its own block ID and new panels honor saved sele
 });
 
 for (const action of ["edit", "remove", "copy"]) {
+  test(`a same-ID edit in another window cancels ${action} and refreshes the preview`, async () => {
+    const { open, note, prompts } = noteFixture({ confirmDelete: true });
+    const reader = await open();
+    await reader.choose(1);
+    note.html = note.html.replace("Block-Y", "Updated elsewhere");
+    const result = await reader[action]();
+    if (action === "copy") assert.equal(result, null);
+    assert.notEqual(reader.content.contentEditable, "true");
+    assert.deepEqual(prompts, []);
+    assert.match(note.html, /Updated elsewhere/);
+    assert.match(reader.content.innerHTML, /Updated elsewhere/);
+  });
+
   test(`a missing version cancels ${action} without targeting the replacement`, async () => {
     const { open, setBlocks, prompts } = noteFixture();
     const reader = await open();

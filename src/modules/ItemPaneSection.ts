@@ -252,7 +252,11 @@ type SidebarSummaryNote = {
 type SidebarNoteSelection = { noteId: number; blockId: string | null };
 const sidebarNoteViews = new WeakMap<
   HTMLElement,
-  { selection?: SidebarNoteSelection; loading: boolean }
+  {
+    selection?: SidebarNoteSelection;
+    displayedContent?: string;
+    loading: boolean;
+  }
 >();
 
 type SidebarNoteEditState = {
@@ -6502,7 +6506,12 @@ async function resolveSidebarNoteAction(
       LLMNoteMetadataService.parseSummaryBlocks(resolved.rawHtml),
     );
     const matches = blocks.filter((block) => block.blockId === blockId);
-    if (matches.length === 1 || (blockId === null && blocks.length === 0)) {
+    if (
+      (matches.length === 1 || (blockId === null && blocks.length === 0)) &&
+      LLMNoteMetadataService.stripSidebarMetadata(
+        matches[0]?.content ?? resolved.rawHtml,
+      ) === view.displayedContent
+    ) {
       return { ...resolved, selectedBlock: matches[0], view };
     }
   }
@@ -7064,6 +7073,7 @@ async function loadNoteContent(
 
   const view = {
     selection: preferred ?? sidebarNoteViews.get(noteContent)?.selection,
+    displayedContent: undefined as string | undefined,
     loading: true,
   };
   sidebarNoteViews.set(noteContent, view);
@@ -7263,6 +7273,7 @@ async function loadNoteContent(
 
     aiNoteContent = selectedBlock?.content ?? rawNoteHtml;
     aiNoteContent = LLMNoteMetadataService.stripSidebarMetadata(aiNoteContent);
+    view.displayedContent = aiNoteContent;
 
     // 加载主题 CSS
     const { themeManager } = await import("./themeManager");

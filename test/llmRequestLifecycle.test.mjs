@@ -20,6 +20,7 @@ const compiled = await build({
       export { TaskArtifacts } from './src/modules/taskArtifacts';
       export { NoteGenerator } from './src/modules/noteGenerator';
       export { ContentExtractor } from './src/modules/contentExtractor';
+      export { PDFExtractor } from './src/modules/pdfExtractor';
       export { config } from './package.json';
     `,
     resolveDir: process.cwd(),
@@ -607,3 +608,55 @@ for (const lastText of ["", "private draft"]) {
     ]);
   });
 }
+
+test("round-robin chat rechecks preloaded PDFs against every endpoint's extraction mode", async (t) => {
+  const h = host(t);
+  h.prefs.set(h.config.prefsPrefix + ".stream", false);
+  h.LLMEndpointManager.saveEndpoints(
+    ["base64", "text", "mineru"].map((mode) => ({
+      ...endpoint(h, mode),
+      providerType: "google",
+      apiUrl: "https://" + mode + ".invalid",
+      pdfProcessMode: mode,
+    })),
+  );
+  h.LLMEndpointManager.setRoutingStrategy("roundRobin");
+  const calls = [];
+  h.globals.Zotero.HTTP = {
+    request: async (_method, url, options) => {
+      calls.push([url, options.body]);
+      return {
+        status: 200,
+        response: JSON.stringify({
+          candidates: [
+            { finishReason: "STOP", content: { parts: [{ text: "reply" }] } },
+          ],
+        }),
+      };
+    },
+  };
+  h.PDFExtractor.getAllPdfAttachments = async () => [{}];
+  h.PDFExtractor.extractTextFromItem = async (_item, mode) =>
+    "extracted-" + mode;
+  const content = {
+    kind: "zotero-item",
+    item: { id: 123 },
+    attachmentMode: "default",
+    preloaded: { mode: "base64", content: "UERG", isBase64: true },
+  };
+  for (const mode of ["base64", "text", "mineru"]) {
+    await h.LLMService.chat({
+      content,
+      conversation: [{ role: "user", content: "Question" }],
+      transport: { retry: false },
+    });
+    const [url, body] = calls.at(-1);
+    assert.ok(url.includes(mode + ".invalid"));
+    if (mode === "base64") assert.match(body, /inlineData.*UERG/);
+    else {
+      assert.doesNotMatch(body, /inlineData|UERG/);
+      assert.ok(body.includes("extracted-" + mode));
+    }
+  }
+  assert.equal(calls.length, 3);
+});

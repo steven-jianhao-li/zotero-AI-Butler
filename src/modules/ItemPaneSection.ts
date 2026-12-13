@@ -75,6 +75,7 @@ interface ChatState {
   readonly itemId: number;
   threadId: string | null;
   pdfContent: string;
+  pdfMode?: import("./llmEndpointManager").LLMPdfProcessMode;
   isBase64: boolean;
   relatedItems: QuickChatRelatedItemRef[];
   relatedMode: QuickChatRelatedMode;
@@ -5549,6 +5550,7 @@ function renderChatArea(
         if (!isCurrentLoad()) return;
 
         if (pdfContent) {
+          currentChatState.pdfMode = pdfMode;
           currentChatState.pdfContent = pdfContent;
           currentChatState.isBase64 = isBase64;
           showPdfStatus(
@@ -5903,10 +5905,16 @@ function renderChatArea(
       const response = await waitWithAbort(
         LLMService.chat({
           content: {
-            kind: "legacy",
-            content: currentChatState.pdfContent,
-            isBase64: currentChatState.isBase64,
-            policy: currentChatState.isBase64 ? "pdf-base64" : "text",
+            kind: "zotero-item",
+            item,
+            attachmentMode: "default",
+            preloaded: requestState.pdfMode
+              ? {
+                  mode: requestState.pdfMode,
+                  content: requestState.pdfContent,
+                  isBase64: requestState.isBase64,
+                }
+              : undefined,
           },
           conversation,
           transport: {

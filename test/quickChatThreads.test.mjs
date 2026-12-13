@@ -607,7 +607,10 @@ async function chatProfile(t) {
       ui.renderChatArea(panel, doc, { id: itemId }, preload);
       await new Promise(setImmediate);
       const state = ui.getState(panel);
-      if (!preload) state.pdfContent = "Paper " + itemId;
+      if (!preload) {
+        state.pdfContent = "Paper " + itemId;
+        state.pdfMode = "text";
+      }
       const input = panel.find((element) => element.tag === "textarea");
       const send = panel.find((element) => element.title === "itempane-send");
       const stop = panel.find(
@@ -638,7 +641,12 @@ test("returning to cached B after rebuilding A only clears B on disk (#472)", as
   const profile = await chatProfile(t);
   const calls = [];
   const session = await profile((request) => {
-    calls.push(request.content.content);
+    assert.equal(request.content.kind, "zotero-item");
+    assert.equal(
+      request.content.item.id,
+      Number(request.content.preloaded.content.split(" ")[1]),
+    );
+    calls.push(request.content.preloaded.content);
     return { text: "Reply to " + request.conversation.at(-1).content };
   });
   const a = await session.open(7);
@@ -755,7 +763,7 @@ test("parallel readers stop only their own turn and protect a shared thread (#47
   const other = {};
   const second = pausedChat(other);
   const session = await profile((request) =>
-    request.content.content === "Paper 7"
+    request.content.preloaded.content === "Paper 7"
       ? first.chat(request)
       : second.chat(request),
   );
@@ -902,7 +910,7 @@ test("a late provider success cannot overwrite or unlock a newer request (#427)"
   const first = pausedChat(old);
   const second = pausedChat(next);
   const session = await profile((request) =>
-    request.content.content === "Paper 7"
+    request.content.preloaded.content === "Paper 7"
       ? first.chat(request)
       : second.chat(request),
   );
@@ -1050,7 +1058,7 @@ test("stop releases a send during the shared primary PDF preload (#457)", async 
   assert.equal(reads.length, 2);
   assert.equal(a.state.pdfContent, "Fresh PDF text");
   assert.equal(prompts.length, 1);
-  assert.equal(prompts[0].content.content, "Fresh PDF text");
+  assert.equal(prompts[0].content.preloaded.content, "Fresh PDF text");
   assert.deepEqual(
     Array.from(prompts[0].conversation, (m) => m.content),
     ["Try again"],

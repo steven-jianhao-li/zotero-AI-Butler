@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /* global console */
-// Generate test bootstrap to set Zotero prefs from .env for repeatable runs.
+// Generate the test bootstrap. Only explicit live runs may load provider settings.
 import fs from "node:fs";
 import path from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -48,8 +49,10 @@ function readTestLocaleMessages(locale = "zh-CN") {
   return messages;
 }
 
+// Only a process-level opt-in may enable paid requests. Never read the switch from .env.
+const liveProviders = process.env.AIBUTLER_LIVE_PROVIDER_TESTS === "1";
 let env = {};
-if (fs.existsSync(envPath)) {
+if (liveProviders && fs.existsSync(envPath)) {
   env = parseEnv(fs.readFileSync(envPath, "utf8"));
 }
 
@@ -103,7 +106,7 @@ lines.push(
 );
 lines.push("(() => {");
 lines.push("  try {");
-for (const [k, v] of kv) {
+for (const [k, v] of liveProviders ? kv : []) {
   const val = typeof v === "boolean" ? v : JSON.stringify(String(v));
   lines.push(`    // ${k}`);
   lines.push(
@@ -144,6 +147,7 @@ lines.push("          });");
 lines.push("        },");
 lines.push("      },");
 lines.push("    };");
+lines.push(`    globalThis.__aiButlerLiveProviderTests = ${liveProviders};`);
 lines.push("  } catch (e) { /* ignore in non-test env */ }");
 lines.push("})();");
 lines.push("export {};\n");

@@ -16,6 +16,7 @@ const compiled = await build({
       export { LLMTransportError } from './src/modules/llmproviders/shared/requestMonitor';
       export { LLMService, LLMApiExhaustedError } from './src/modules/llmService';
       export { LLMEndpointManager } from './src/modules/llmEndpointManager';
+      export { DataSettingsPage } from './src/modules/views/settings/DataSettingsPage';
       export { TaskQueueManager, TaskStatus } from './src/modules/taskQueue';
       export { TaskArtifacts } from './src/modules/taskArtifacts';
       export { NoteGenerator } from './src/modules/noteGenerator';
@@ -695,4 +696,27 @@ test("a mind map replacement saves before erasing the original in one transactio
   fail = false;
   await replace();
   assert.deepEqual(events, ["begin", "save", "erase", "commit"]);
+});
+
+test("resetting preferences clears pending work in memory and on the next queue save", async (t) => {
+  const h = host(t);
+  const key = "extensions.zotero.aibutler.taskQueue";
+  h.prefs.set(key, JSON.stringify({ tasks: [queue(h, "pending").task] }));
+  h.globals.Zotero.getMainWindow = () => ({});
+  h.globals.Services = { prompt: { confirm: () => true } };
+  h.globals.ztoolkit.ProgressWindow = class {
+    createLine() {
+      return this;
+    }
+    show() {}
+  };
+  const page = new h.DataSettingsPage({});
+  page.render = () => {};
+  const manager = h.TaskQueueManager.getInstance();
+  assert.equal(manager.tasks.size, 1);
+  await page.resetAll();
+  assert.equal(manager.tasks.size, 0);
+  manager.refreshFromStorage();
+  await manager.saveToStorage();
+  assert.deepEqual(JSON.parse(h.prefs.get(key)).tasks, []);
 });

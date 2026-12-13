@@ -322,6 +322,16 @@ async function runProbe() {
             retained.getNote().includes("Existing table"),
           "missingPdfPreservesTable",
         );
+        var composer = findSidebar("#ai-butler-inline-chat textarea");
+        composer.value = "Unsent question";
+        composer.dispatchEvent(new main.Event("input"));
+        await toggleChat(false);
+        await toggleChat(true);
+        assert(
+          findSidebar("#ai-butler-inline-chat textarea").value ===
+            "Unsent question",
+          "hiddenChatPreservesDraft",
+        );
       } finally {
         host.Prefs.set(sidebarVisibilityPref, previousSidebarVisibility, true);
         host.Prefs.set(sidebarTabPref, previousSidebarTab, true);

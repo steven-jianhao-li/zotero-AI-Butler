@@ -236,6 +236,7 @@ type SidebarRenderContext = {
   itemId: number;
   handleOpenAIChat: (itemId: number) => Promise<void>;
   visibilityKey: string;
+  hiddenChat?: { draft: string; threadId?: string | null };
   syncTableControls?: () => void;
   pendingTargets?: Set<SidebarAutoRefreshTarget>;
   refreshTimer?: ReturnType<typeof setTimeout>;
@@ -1060,11 +1061,12 @@ function createQuickChatState(
 }
 
 function readSidebarInputs(body: HTMLElement, itemId?: number) {
-  if (!itemId || sidebarContexts.get(body)?.itemId !== itemId) return {};
+  const context = sidebarContexts.get(body);
+  if (!itemId || context?.itemId !== itemId) return {};
   return {
-    draft: body.querySelector<HTMLTextAreaElement>(
-      "#ai-butler-inline-chat textarea",
-    )?.value,
+    draft:
+      body.querySelector<HTMLTextAreaElement>("#ai-butler-inline-chat textarea")
+        ?.value ?? context.hiddenChat?.draft,
     previousTab: body.querySelector<HTMLElement>(
       '[role="tab"][aria-selected="true"]',
     )?.dataset.tabId,
@@ -1123,7 +1125,9 @@ function renderItemPaneSection(
   // Inspect this body before removing the old panels. Another reader may
   // have rendered more recently while an editor was deferring the rebuild.
   const { draft, previousTab } = readSidebarInputs(body, item?.id);
-  const threadId = sameItem ? chat?.threadId : null;
+  const threadId = sameItem
+    ? (chat?.threadId ?? previous.hiddenChat?.threadId)
+    : null;
   cleanupSidebarWorkspace(body);
   body.innerHTML = "";
   const doc = body.ownerDocument;
@@ -1166,6 +1170,8 @@ function renderItemPaneSection(
     itemId: item.id,
     handleOpenAIChat,
     visibilityKey,
+    hiddenChat:
+      draft && !visibility.quickChat ? { draft, threadId } : undefined,
   });
 
   const tabs = getAvailableSidebarTabs(visibility);

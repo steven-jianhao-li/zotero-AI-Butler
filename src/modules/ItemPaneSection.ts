@@ -5869,7 +5869,15 @@ function renderChatArea(
       if (!canContinue()) return;
 
       if (requestContext.relatedItems.length > 0) {
-        if (!conversation.some((message) => message.role === "assistant")) {
+        const hasRelatedContext = conversation
+          .slice(0, -1)
+          .some(
+            (message) =>
+              message.role === "user" &&
+              message.content.includes("\n\n<RelatedPapers ") &&
+              message.content.endsWith("</RelatedPapers>"),
+          );
+        if (!hasRelatedContext) {
           setRelatedStatus(getString("itempane-related-context-loading"));
           const relatedContextResult = await resolveQuickChatRelatedContext(
             requestContext.relatedItems,

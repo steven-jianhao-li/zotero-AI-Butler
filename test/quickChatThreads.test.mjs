@@ -1283,3 +1283,57 @@ test("sending while history loads cannot submit a question to a different thread
   await sending;
   assert.equal(state.isChatting, false);
 });
+
+test("reopening a conversation preserves the last related paper and repairs legacy truncated blocks", async (t) => {
+  const profile = await chatProfile(t);
+  const prompts = [];
+  const openSession = () =>
+    profile(
+      (request) => {
+        prompts.push(
+          Array.from(request.conversation, (m) => m.content).join("\n"),
+        );
+        return { text: "Reply" };
+      },
+      {
+        "./pdfExtractor": {
+          PDFExtractor: {
+            getAllPdfAttachments: async () => [{}],
+            extractTextFromItem: async (item) =>
+              "a".repeat(21000) + "EndOfPaper" + item.id,
+          },
+        },
+      },
+      { Zotero: { Items: { getAsync: async (id) => ({ id }) } } },
+    );
+  const session = await openSession();
+  const first = await session.open();
+  first.state.relatedItems = [10, 11, 12].map((itemId) => ({
+    itemId,
+    title: "Title",
+  }));
+  first.state.relatedMode = "fullText";
+  await first.ask("Read all");
+  await session.chatPersist.flush();
+  const next = await openSession();
+  const restored = await next.open();
+  await restored.ask("Continue");
+  const history = restored.state.conversationHistory;
+  assert.ok(history[0].content.length > 60000);
+  history[0].content = history[0].content.slice(0, 50000) + "\n\n[truncated]";
+  next.chatPersist.saveMessages(
+    7,
+    restored.state.threadId,
+    history,
+    restored.state,
+  );
+  await next.chatPersist.flush();
+  const legacy = await (await openSession()).open();
+  await legacy.ask("Final question");
+  assert.equal(prompts.length, 3);
+  for (const prompt of prompts) {
+    assert.match(prompt, /EndOfPaper12/);
+    assert.equal(prompt.split("</RelatedPapers>").length, 2);
+    assert.doesNotMatch(prompt, /\[truncated\]/);
+  }
+});

@@ -267,9 +267,15 @@ export class TextResponseParser {
               (this.chatStream && !this.chatDone)
             ? "missing_terminal"
             : this.reason;
-    if (completionForReason(reason).completion === "complete") {
-      if (this.unexpectedToolCall) reason = "UNEXPECTED_TOOL_CALL";
-      else if (!this.text.trim()) reason = "empty_output";
+    // A token limit cannot turn an unfulfilled tool call into a text continuation.
+    const state = completionForReason(reason);
+    if (
+      this.unexpectedToolCall &&
+      (state.completion === "complete" || state.recovery === "continue")
+    ) {
+      reason = "UNEXPECTED_TOOL_CALL";
+    } else if (state.completion === "complete" && !this.text.trim()) {
+      reason = "empty_output";
     }
     return {
       text: this.text,

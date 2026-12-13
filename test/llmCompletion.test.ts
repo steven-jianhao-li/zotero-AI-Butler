@@ -212,31 +212,36 @@ describe("LLM completion", function () {
       });
     }
 
-    it("keeps a Gemini preamble before a tool call as a partial draft (#474)", function () {
-      const text = { text: "I will check the paper." };
-      const call = { functionCall: { name: "read_paper", args: {} } };
-      const stream = new TextResponseParser("gemini");
-      for (const part of [text, call]) {
-        stream.feed(sse({ candidates: [{ content: { parts: [part] } }] }));
-      }
-      stream.feed(sse({ candidates: [{ finishReason: "STOP" }] }));
-      const json = new TextResponseParser("gemini").finish(
-        JSON.stringify({
-          candidates: [
-            { content: { parts: [text, call] }, finishReason: "STOP" },
-          ],
-        }),
+    for (const reason of ["STOP", "MAX_TOKENS"]) {
+      it(
+        "keeps a Gemini tool preamble partial on " + reason + " (#474)",
+        function () {
+          const text = { text: "I will check the paper." };
+          const call = { functionCall: { name: "read_paper", args: {} } };
+          const stream = new TextResponseParser("gemini");
+          for (const part of [text, call]) {
+            stream.feed(sse({ candidates: [{ content: { parts: [part] } }] }));
+          }
+          stream.feed(sse({ candidates: [{ finishReason: reason }] }));
+          const json = new TextResponseParser("gemini").finish(
+            JSON.stringify({
+              candidates: [
+                { content: { parts: [text, call] }, finishReason: reason },
+              ],
+            }),
+          );
+          for (const result of [stream.finish(), json]) {
+            expect(result).to.include({
+              text: text.text,
+              completion: "partial",
+              recovery: "none",
+              finishReason: "UNEXPECTED_TOOL_CALL",
+              providerFinishReason: reason,
+            });
+          }
+        },
       );
-      for (const result of [stream.finish(), json]) {
-        expect(result).to.include({
-          text: text.text,
-          completion: "partial",
-          recovery: "none",
-          finishReason: "UNEXPECTED_TOOL_CALL",
-          providerFinishReason: "STOP",
-        });
-      }
-    });
+    }
 
     it("accepts a short Gemini reply with a thought signature and no tool call", function () {
       const parts = [

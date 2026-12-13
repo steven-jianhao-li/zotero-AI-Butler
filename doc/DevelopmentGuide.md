@@ -311,38 +311,11 @@ Provider 若不支持某字段（例如不支持 `temperature`），应忽略而
 
 ## 🔐 环境变量注入与测试机制
 
-测试前置脚本 `scripts/gen-env-setup.mjs` 会读取 `.env` 并生成 `test/00.env-setup.test.ts` 将键值写入 Zotero 偏好。关键变量示例：
+默认运行 `npm test` 或 `npm run test:watch` 时，`scripts/gen-env-setup.mjs` 只生成测试用的本地化资源和开关。`test/llmProviders.test.ts` 仍检查 Provider 注册情况，跳过真实连接和摘要请求，即使 Zotero 测试配置中已有可用端点。
 
-```
-ACTIVE_LLM_PROVIDER=openai
-OPENAI_API_KEY=sk-xxxxx
-OPENAI_BASE_URL=https://api.openai.com/v1
-GEMINI_API_KEY=ya29.xxxxx
-GEMINI_BASE_URL=https://generativelanguage.googleapis.com
-ANTHROPIC_API_KEY=sk-ant-xxxxx
-ANTHROPIC_BASE_URL=https://api.anthropic.com
-VOLCANOARK_API_KEY=ark-xxxxx
-VOLCANOARK_BASE_URL=https://ark.cn-beijing.volces.com/api/v3/responses
-TEMPERATURE=0.7
-STREAM=true
-MAX_TOKENS=4096
-PDF_MODE=base64
-```
+需要手动验证单个模型时，可以在本机 `.env` 中用 `MANUAL_` 前缀保存联调参数，由开发者按需读取。测试脚本不会将这些参数写入 Zotero 偏好。
 
-### ACTIVE_LLM_PROVIDER 作用
-
-- 仅对该 Provider 执行耗时的摘要/多模态测试。
-- 其它 Provider 标记 `pending`，并记录原因（inactive 或缺少密钥）。
-- 避免 CI 中出现大量由于未配置而失败的用例。
-
-### Base64 PDF 测试说明
-
-当 `PDF_MODE=base64` 且 Provider 声明 `supportsPdfBase64`：
-
-1. 测试构造（或读取）一个小型 PDF（未来可替换为固定 fixture）。
-2. 将其 Base64 写入请求数据结构中（不同服务字段可能不同）。
-3. 验证返回是否含有结构化摘要（至少包含几个 Markdown 标题）。
-4. 不支持时直接 `this.skip()`。
+仅在明确需要整组真实接口测试时，才为本次进程设置 `AIBUTLER_LIVE_PROVIDER_TESTS=1`。开关写在 `.env` 中无效。开启后，前置脚本会将 `.env` 中标准 Provider 变量写入本地生成的 `test/00.env-setup.test.ts`，再注入 Zotero 偏好。请使用独立测试配置。套件会遍历已注册的 Provider，尝试连接、流式和非流式的文本与 PDF 请求，可能产生多次计费。
 
 ## 🧪 测试分层策略
 
@@ -351,7 +324,7 @@ PDF_MODE=base64
 | 连接测试           | `testConnection`                | 校验密钥/端点正确性与错误提示可读性 |
 | 文本摘要（流式）   | `generateSummary(stream=true)`  | 校验分块拼接与最终完整性            |
 | 文本摘要（非流式） | `generateSummary(stream=false)` | 验证降级路径逻辑                    |
-| Base64 PDF         | `pdfMode=base64`                | 多模态能力验证/自动跳过             |
+| Base64 PDF         | 内嵌测试 PDF                    | 多模态能力验证                      |
 
 ## 🔄 错误与重试策略（扩展）
 
@@ -363,7 +336,7 @@ PDF_MODE=base64
 
 ## 🧪 本地调试小贴士
 
-- 仅调试某 Provider：直接改 `.env` 的 `ACTIVE_LLM_PROVIDER`。
+- 单模型联调时按需读取本机的 `MANUAL_*` 参数，避免触发整组真实请求。
 - 临时禁用流式：设置 `STREAM=false`。
 - 快速验证 token 限制：将 `MAX_TOKENS` 调低，比如 256，观察截断行为。
 

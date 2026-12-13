@@ -212,6 +212,50 @@ describe("LLM completion", function () {
       });
     }
 
+    for (const reason of ["STOP", "MAX_TOKENS"]) {
+      it(
+        "keeps a Gemini tool preamble partial on " + reason + " (#474)",
+        function () {
+          const text = { text: "I will check the paper." };
+          const call = { functionCall: { name: "read_paper", args: {} } };
+          const stream = new TextResponseParser("gemini");
+          for (const part of [text, call]) {
+            stream.feed(sse({ candidates: [{ content: { parts: [part] } }] }));
+          }
+          stream.feed(sse({ candidates: [{ finishReason: reason }] }));
+          const json = new TextResponseParser("gemini").finish(
+            JSON.stringify({
+              candidates: [
+                { content: { parts: [text, call] }, finishReason: reason },
+              ],
+            }),
+          );
+          for (const result of [stream.finish(), json]) {
+            expect(result).to.include({
+              text: text.text,
+              completion: "partial",
+              recovery: "none",
+              finishReason: "UNEXPECTED_TOOL_CALL",
+              providerFinishReason: reason,
+            });
+          }
+        },
+      );
+    }
+
+    it("accepts a short Gemini reply with a thought signature and no tool call", function () {
+      const parts = [
+        { thought: true, text: "Checking." },
+        { text: "OK", thoughtSignature: "signed" },
+      ];
+      const result = new TextResponseParser("gemini").finish(
+        JSON.stringify({
+          candidates: [{ content: { parts }, finishReason: "STOP" }],
+        }),
+      );
+      expect(result).to.include({ text: "OK", completion: "complete" });
+    });
+
     it("does not infer a token limit from an unexplained incomplete Responses status", function () {
       const parser = new TextResponseParser("responses");
       const result = parser.finish(

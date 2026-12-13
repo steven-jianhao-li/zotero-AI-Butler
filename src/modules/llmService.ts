@@ -92,6 +92,8 @@ export type LLMZoteroItemContent = {
   maxAttachments?: number;
   /** False prevents extraction from creating notes, attachments, or external files. */
   persistExtractedContent?: boolean;
+  /** Single-item chat preload. Recheck the mode on every routed attempt. */
+  preloaded?: { mode: LLMPdfProcessMode; content: string; isBase64: boolean };
 };
 
 export type LLMPdfAttachmentContent = {
@@ -1534,6 +1536,22 @@ export class LLMService {
     const policy = this.choosePolicy(input.policy, capabilities, endpoint);
 
     if (input.kind === "zotero-item") {
+      const cached = input.preloaded;
+      if (
+        !allowMultiFile &&
+        cached?.content &&
+        cached.mode === (policy === "pdf-base64" ? "base64" : policy) &&
+        (!cached.isBase64 || policy === "pdf-base64")
+      ) {
+        return {
+          mode: "single",
+          content: cached.isBase64
+            ? cached.content
+            : this.normalizeText(cached.content),
+          isBase64: cached.isBase64,
+          warnings,
+        };
+      }
       return this.resolveZoteroItemContent(
         provider,
         input,

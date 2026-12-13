@@ -459,6 +459,8 @@ literature-review-table-changed = 生成期间已保存的表格发生了变化�
 literature-review-table-schema-mismatch = 表头或列数与模板不一致。
 literature-review-table-missing-entries = 缺少表格条目：{ $entries }
 literature-review-table-append-failed-inline = (追加填表失败: { $message })
+literature-review-no-evidence = 没有可用的文献表格，已停止生成。请检查附件和填表结果。
+literature-review-excluded-sources = 有 { $count } 篇文献未能提供有效表格，已从本次分析中排除。
 literature-review-table-fill-failed-inline = (填表失败: { $message })
 literature-review-unknown-title = 未知标题
 literature-review-unknown-value = 未知
@@ -766,6 +768,7 @@ provider-test-success-detail = Mode: { $mode }
 
     --- 原始响应 ---
     { $rawResponse }
+provider-test-incomplete-response = 已连接到模型，但未收到完整的文本回复（{ $reason }）。
 provider-error-timeout = Timeout: 请求超过 { $ms } ms
 provider-error-first-response-timeout = Timeout: 等待首个响应数据超过 { $ms } ms
 provider-error-idle-timeout = Timeout: 连续 { $ms } ms 未收到新的响应数据

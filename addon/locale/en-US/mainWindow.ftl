@@ -459,6 +459,8 @@ literature-review-table-changed = The saved table changed during generation. Ret
 literature-review-table-schema-mismatch = The table headers or column count do not match the template.
 literature-review-table-missing-entries = Missing table entries: { $entries }
 literature-review-table-append-failed-inline = (Append table fill failed: { $message })
+literature-review-no-evidence = No usable tables were available. Check the attachments and table results before trying again.
+literature-review-excluded-sources = Excluded { $count } papers without usable tables from this analysis.
 literature-review-table-fill-failed-inline = (Table fill failed: { $message })
 literature-review-unknown-title = Untitled paper
 literature-review-unknown-value = Unknown
@@ -766,6 +768,7 @@ provider-test-success-detail = Mode: { $mode }
 
     --- Raw response ---
     { $rawResponse }
+provider-test-incomplete-response = The model responded, but its text reply was incomplete ({ $reason }).
 provider-error-timeout = Timeout: request exceeded { $ms } ms
 provider-error-first-response-timeout = Timeout: no response data received within { $ms } ms
 provider-error-idle-timeout = Timeout: no new response data for { $ms } ms

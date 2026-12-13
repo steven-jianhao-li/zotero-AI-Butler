@@ -139,11 +139,17 @@ async function runConnection(providerId: string): Promise<TestResult> {
 }
 
 const providers = ProviderRegistry.list();
+// Test profiles can already contain usable endpoints even without a local .env.
+const liveProviders =
+  (globalThis as { __aiButlerLiveProviderTests?: boolean })
+    .__aiButlerLiveProviderTests === true;
 
 describe("LLM Providers", function () {
   it("should have at least one provider registered", function () {
     expect(providers.length).to.be.greaterThan(0);
   });
+
+  if (!liveProviders) return;
 
   for (const pid of providers) {
     // 每个 Provider 独立测试

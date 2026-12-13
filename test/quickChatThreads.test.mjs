@@ -607,7 +607,10 @@ async function chatProfile(t) {
       ui.renderChatArea(panel, doc, { id: itemId }, preload);
       await new Promise(setImmediate);
       const state = ui.getState(panel);
-      if (!preload) state.pdfContent = "Paper " + itemId;
+      if (!preload) {
+        state.pdfContent = "Paper " + itemId;
+        state.pdfMode = "text";
+      }
       const input = panel.find((element) => element.tag === "textarea");
       const send = panel.find((element) => element.title === "itempane-send");
       const stop = panel.find(
@@ -638,7 +641,12 @@ test("returning to cached B after rebuilding A only clears B on disk (#472)", as
   const profile = await chatProfile(t);
   const calls = [];
   const session = await profile((request) => {
-    calls.push(request.content.content);
+    assert.equal(request.content.kind, "zotero-item");
+    assert.equal(
+      request.content.item.id,
+      Number(request.content.preloaded.content.split(" ")[1]),
+    );
+    calls.push(request.content.preloaded.content);
     return { text: "Reply to " + request.conversation.at(-1).content };
   });
   const a = await session.open(7);
@@ -755,7 +763,7 @@ test("parallel readers stop only their own turn and protect a shared thread (#47
   const other = {};
   const second = pausedChat(other);
   const session = await profile((request) =>
-    request.content.content === "Paper 7"
+    request.content.preloaded.content === "Paper 7"
       ? first.chat(request)
       : second.chat(request),
   );
@@ -902,7 +910,7 @@ test("a late provider success cannot overwrite or unlock a newer request (#427)"
   const first = pausedChat(old);
   const second = pausedChat(next);
   const session = await profile((request) =>
-    request.content.content === "Paper 7"
+    request.content.preloaded.content === "Paper 7"
       ? first.chat(request)
       : second.chat(request),
   );
@@ -1050,7 +1058,7 @@ test("stop releases a send during the shared primary PDF preload (#457)", async 
   assert.equal(reads.length, 2);
   assert.equal(a.state.pdfContent, "Fresh PDF text");
   assert.equal(prompts.length, 1);
-  assert.equal(prompts[0].content.content, "Fresh PDF text");
+  assert.equal(prompts[0].content.preloaded.content, "Fresh PDF text");
   assert.deepEqual(
     Array.from(prompts[0].conversation, (m) => m.content),
     ["Try again"],
@@ -1274,4 +1282,58 @@ test("sending while history loads cannot submit a question to a different thread
   loaded.resolve();
   await sending;
   assert.equal(state.isChatting, false);
+});
+
+test("reopening a conversation preserves the last related paper and repairs legacy truncated blocks", async (t) => {
+  const profile = await chatProfile(t);
+  const prompts = [];
+  const openSession = () =>
+    profile(
+      (request) => {
+        prompts.push(
+          Array.from(request.conversation, (m) => m.content).join("\n"),
+        );
+        return { text: "Reply" };
+      },
+      {
+        "./pdfExtractor": {
+          PDFExtractor: {
+            getAllPdfAttachments: async () => [{}],
+            extractTextFromItem: async (item) =>
+              "a".repeat(21000) + "EndOfPaper" + item.id,
+          },
+        },
+      },
+      { Zotero: { Items: { getAsync: async (id) => ({ id }) } } },
+    );
+  const session = await openSession();
+  const first = await session.open();
+  first.state.relatedItems = [10, 11, 12].map((itemId) => ({
+    itemId,
+    title: "Title",
+  }));
+  first.state.relatedMode = "fullText";
+  await first.ask("Read all");
+  await session.chatPersist.flush();
+  const next = await openSession();
+  const restored = await next.open();
+  await restored.ask("Continue");
+  const history = restored.state.conversationHistory;
+  assert.ok(history[0].content.length > 60000);
+  history[0].content = history[0].content.slice(0, 50000) + "\n\n[truncated]";
+  next.chatPersist.saveMessages(
+    7,
+    restored.state.threadId,
+    history,
+    restored.state,
+  );
+  await next.chatPersist.flush();
+  const legacy = await (await openSession()).open();
+  await legacy.ask("Final question");
+  assert.equal(prompts.length, 3);
+  for (const prompt of prompts) {
+    assert.match(prompt, /EndOfPaper12/);
+    assert.equal(prompt.split("</RelatedPapers>").length, 2);
+    assert.doesNotMatch(prompt, /\[truncated\]/);
+  }
 });

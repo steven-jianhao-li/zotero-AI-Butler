@@ -61,6 +61,8 @@ const VERSION = 1;
 const MAX_THREADS_PER_ITEM = 20;
 const MAX_MESSAGES_PER_THREAD = 120;
 const MAX_CHARS_PER_MESSAGE = 50000;
+// Allow the 100k related-paper budget plus titles and markup only for enriched questions.
+const MAX_RELATED_QUESTION_CHARS = MAX_CHARS_PER_MESSAGE + 120000;
 const STORE_DIR_NAME = "ai-butler-chat";
 const STORE_FILE_NAME = "threads.json";
 const LEGACY_UNTITLED_TITLE = "新对话";
@@ -102,6 +104,26 @@ function truncateContent(content: unknown): string {
   return `${text.slice(0, MAX_CHARS_PER_MESSAGE)}\n\n[truncated]`;
 }
 
+function persistedContent(message: ChatPersistMessage): string {
+  const text = String(message?.content ?? "");
+  const question = message?.displayContent;
+  if (
+    message?.role === "user" &&
+    question !== undefined &&
+    text.startsWith(question + "\n\n<RelatedPapers ")
+  ) {
+    // Older snapshots may end in the middle of a paper. Drop the incomplete
+    // block so the next turn can load it again from the thread's references.
+    if (
+      text.length <= MAX_RELATED_QUESTION_CHARS &&
+      text.endsWith("</RelatedPapers>")
+    )
+      return text;
+    return truncateContent(question);
+  }
+  return truncateContent(text);
+}
+
 export function normalizeChatMessages(
   messages: readonly ChatPersistMessage[] | null | undefined,
 ): ChatPersistMessage[] {
@@ -113,7 +135,7 @@ export function normalizeChatMessages(
         : message?.role === "system"
           ? "system"
           : "user",
-    content: truncateContent(message?.content),
+    content: persistedContent(message),
     ...(message?.pairId ? { pairId: message.pairId } : {}),
     ...(message?.displayContent !== undefined
       ? { displayContent: truncateContent(message.displayContent) }

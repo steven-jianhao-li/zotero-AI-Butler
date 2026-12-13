@@ -82,7 +82,15 @@ function settingsFixture(initialPrefs) {
       ),
     ),
   });
+  const queue = {
+    tasks: ["pending"],
+    reloadSettings() {},
+    async clearAll() {
+      this.tasks.length = 0;
+    },
+  };
   const imports = {
+    "../../taskQueue": { TaskQueueManager: { getInstance: () => queue } },
     "../../../utils/prefs": preferences,
     "../../../utils/prompts": prompts,
     "../../../utils/locale": locale,
@@ -110,6 +118,7 @@ function settingsFixture(initialPrefs) {
   promptPage.renderDefaultPromptLanguageSetting();
   promptPage.renderOutputLanguageSetting();
   return {
+    queue,
     prefs,
     prompts,
     dataPage,
@@ -241,7 +250,7 @@ test("edited table settings survive saving and reopening in another prompt langu
   );
 });
 
-test("language settings round-trip through export, reset and import, including older backups", () => {
+test("language settings round-trip through export, reset and import, including older backups", async () => {
   const fixture = settingsFixture({
     promptLanguage: "zh-CN",
     summaryPrompt: "Custom",
@@ -258,7 +267,8 @@ test("language settings round-trip through export, reset and import, including o
   };
   for (const [key, value] of Object.entries(saved))
     assert.equal(JSON.parse(backup)[key], value);
-  dataPage.resetAll();
+  await dataPage.resetAll();
+  assert.deepEqual(fixture.queue.tasks, []);
   assert.equal(prefs.get("promptLanguage"), "auto");
   assert.equal(prefs.get("summaryPrompt"), prompts.DEFAULT_SUMMARY_PROMPT_EN);
   assert.equal(prefs.get("outputLanguage"), "");

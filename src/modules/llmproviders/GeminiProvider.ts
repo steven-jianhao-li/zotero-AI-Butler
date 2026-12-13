@@ -1,4 +1,5 @@
 import { geminiGenerationConfig } from "./shared/generationParams";
+import { getString } from "../../utils/locale";
 import modelDefaults from "../../utils/modelDefaults.json";
 import { SYSTEM_ROLE_PROMPT, buildUserMessage } from "../../utils/prompts";
 import { ILlmProvider } from "./ILlmProvider";
@@ -22,7 +23,7 @@ import {
 } from "./shared/modelList";
 import { throwIfAborted } from "./shared/requestAbort";
 import { mergeRequestHeaders } from "./shared/requestHeaders";
-import { requestLLMText } from "./shared/textTransport";
+import { requestLLMText, TextResponseParser } from "./shared/textTransport";
 import type { LLMProviderResult } from "./types";
 import {
   ConversationMessage,
@@ -295,28 +296,32 @@ export class GeminiProvider implements ILlmProvider {
     }
 
     const status = response.status;
-    const rawResponse = response.response || "";
-
-    if (status === 200) {
-      const json =
-        typeof rawResponse === "string" ? JSON.parse(rawResponse) : rawResponse;
-      const text =
-        json?.candidates?.[0]?.content?.parts
-          ?.map((p: any) => p?.text || "")
-          .join("") || "";
+    const rawResponse =
+      typeof response.response === "string"
+        ? response.response
+        : JSON.stringify(response.response ?? {});
+    const result =
+      status === 200
+        ? new TextResponseParser("gemini").finish(rawResponse)
+        : undefined;
+    if (result?.completion === "complete") {
       return formatConnectionTestSuccess({
         mode: testInput.mode,
         model,
-        response: text,
+        response: result.text,
         rawResponse,
       });
     }
 
-    // 非 200 但未抛出异常的情况
+    const errorMessage = result
+      ? getString("provider-test-incomplete-response", {
+          args: { reason: result.finishReason },
+        })
+      : `HTTP ${status}: ${response.statusText || providerRequestFailed("API")}`;
     const { APITestError } = await import("./types");
-    throw new APITestError(`HTTP ${status}`, {
-      errorName: `HTTP_${status}`,
-      errorMessage: `HTTP ${status}: ${response.statusText || providerRequestFailed("API")}`,
+    throw new APITestError(errorMessage, {
+      errorName: result?.finishReason ?? `HTTP_${status}`,
+      errorMessage,
       statusCode: status,
       requestUrl: url,
       requestBody: payloadStr,

@@ -21,6 +21,7 @@ const tools: LLMToolDefinition[] = [
       type: "object",
       properties: { query: { type: "string" } },
       required: ["query"],
+      additionalProperties: false,
     },
   },
 ];
@@ -500,6 +501,30 @@ describe("Native Agent transport", function () {
         type: "tool_result",
         tool_use_id: call.id,
         content: conversation[3].content,
+      },
+    ]);
+  });
+
+  it("sends strict Agent tool schemas through Gemini's JSON Schema field (#474)", function () {
+    const name = "batch_search";
+    const description = "Search several queries";
+    const parameters = {
+      type: "object",
+      properties: { queries: { type: "array", items: tools[0].parameters } },
+      required: ["queries"],
+      additionalProperties: false,
+    };
+    const request = buildAgentHttpRequest(
+      "google",
+      conversation.slice(0, 2),
+      [{ name, description, parameters }],
+      { ...options, model: "gemini-4-hydrogen", stream: true },
+    );
+    expect(request.body.tools).to.deep.equal([
+      {
+        functionDeclarations: [
+          { name, description, parametersJsonSchema: parameters },
+        ],
       },
     ]);
   });

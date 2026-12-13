@@ -16,10 +16,13 @@ const compiled = await build({
       export { LLMTransportError } from './src/modules/llmproviders/shared/requestMonitor';
       export { LLMService, LLMApiExhaustedError } from './src/modules/llmService';
       export { LLMEndpointManager } from './src/modules/llmEndpointManager';
+      export { DataSettingsPage } from './src/modules/views/settings/DataSettingsPage';
       export { TaskQueueManager, TaskStatus } from './src/modules/taskQueue';
       export { TaskArtifacts } from './src/modules/taskArtifacts';
       export { NoteGenerator } from './src/modules/noteGenerator';
       export { ContentExtractor } from './src/modules/contentExtractor';
+      export { PDFExtractor } from './src/modules/pdfExtractor';
+      export { MindmapService } from './src/modules/mindmapService';
       export { config } from './package.json';
     `,
     resolveDir: process.cwd(),
@@ -607,3 +610,113 @@ for (const lastText of ["", "private draft"]) {
     ]);
   });
 }
+
+test("round-robin chat rechecks preloaded PDFs against every endpoint's extraction mode", async (t) => {
+  const h = host(t);
+  h.prefs.set(h.config.prefsPrefix + ".stream", false);
+  h.LLMEndpointManager.saveEndpoints(
+    ["base64", "text", "mineru"].map((mode) => ({
+      ...endpoint(h, mode),
+      providerType: "google",
+      apiUrl: "https://" + mode + ".invalid",
+      pdfProcessMode: mode,
+    })),
+  );
+  h.LLMEndpointManager.setRoutingStrategy("roundRobin");
+  const calls = [];
+  h.globals.Zotero.HTTP = {
+    request: async (_method, url, options) => {
+      calls.push([url, options.body]);
+      return {
+        status: 200,
+        response: JSON.stringify({
+          candidates: [
+            { finishReason: "STOP", content: { parts: [{ text: "reply" }] } },
+          ],
+        }),
+      };
+    },
+  };
+  h.PDFExtractor.getAllPdfAttachments = async () => [{}];
+  h.PDFExtractor.extractTextFromItem = async (_item, mode) =>
+    "extracted-" + mode;
+  const content = {
+    kind: "zotero-item",
+    item: { id: 123 },
+    attachmentMode: "default",
+    preloaded: { mode: "base64", content: "UERG", isBase64: true },
+  };
+  for (const mode of ["base64", "text", "mineru"]) {
+    await h.LLMService.chat({
+      content,
+      conversation: [{ role: "user", content: "Question" }],
+      transport: { retry: false },
+    });
+    const [url, body] = calls.at(-1);
+    assert.ok(url.includes(mode + ".invalid"));
+    if (mode === "base64") assert.match(body, /inlineData.*UERG/);
+    else {
+      assert.doesNotMatch(body, /inlineData|UERG/);
+      assert.ok(body.includes("extracted-" + mode));
+    }
+  }
+  assert.equal(calls.length, 3);
+});
+
+test("a mind map replacement saves before erasing the original in one transaction", async (t) => {
+  const h = host(t);
+  const events = [];
+  let fail = true;
+  h.globals.Zotero.DB = {
+    executeTransaction: async (work) => {
+      events.push("begin");
+      await work();
+      events.push("commit");
+    },
+  };
+  h.MindmapService.findExistingMindmapNote = async () => ({
+    erase: async () => events.push("erase"),
+  });
+  h.globals.Zotero.Item = class {
+    setNote() {}
+    addTag() {}
+    async save() {
+      events.push("save");
+      if (fail) throw new Error("database full");
+    }
+  };
+  const replace = () =>
+    h.MindmapService.createMindmapNote(
+      { id: 7, libraryID: 1, getField: () => "Paper" },
+      "# Revised",
+    );
+  await assert.rejects(replace(), /database full/);
+  assert.deepEqual(events, ["begin", "save"]);
+  events.length = 0;
+  fail = false;
+  await replace();
+  assert.deepEqual(events, ["begin", "save", "erase", "commit"]);
+});
+
+test("resetting preferences clears pending work in memory and on the next queue save", async (t) => {
+  const h = host(t);
+  const key = "extensions.zotero.aibutler.taskQueue";
+  h.prefs.set(key, JSON.stringify({ tasks: [queue(h, "pending").task] }));
+  h.globals.Zotero.getMainWindow = () => ({});
+  h.globals.Services = { prompt: { confirm: () => true } };
+  h.globals.ztoolkit.ProgressWindow = class {
+    createLine() {
+      return this;
+    }
+    show() {}
+  };
+  const page = new h.DataSettingsPage({});
+  page.render = () => {};
+  const manager = h.TaskQueueManager.getInstance();
+  assert.equal(manager.tasks.size, 1);
+  await page.resetAll();
+  assert.equal(manager.tasks.size, 0);
+  manager.refreshFromStorage();
+  await manager.saveToStorage();
+  assert.deepEqual(JSON.parse(h.prefs.get(key)).tasks, []);
+});

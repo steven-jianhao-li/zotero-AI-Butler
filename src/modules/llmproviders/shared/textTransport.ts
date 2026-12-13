@@ -47,6 +47,7 @@ export class TextResponseParser {
   private chatStream = false;
   private chatDone = false;
   private terminal = false;
+  private unexpectedToolCall = false;
   private failure = "";
   private reason = "";
   private providerFinishReason?: string;
@@ -179,10 +180,15 @@ export class TextResponseParser {
       }
     } else if (this.protocol === "gemini") {
       const candidate = object(array(event.candidates)[0]);
+      const parts = array(object(candidate.content).parts).map(object);
+      // Gemini can end a tool turn with STOP. Only the Agent can fulfill it.
+      this.unexpectedToolCall ||= parts.some(
+        (part) => part.functionCall != null || part.toolCall != null,
+      );
       this.append(
-        array(object(candidate.content).parts)
-          .filter((part) => object(part).thought !== true)
-          .map((part) => string(object(part).text))
+        parts
+          .filter((part) => part.thought !== true)
+          .map((part) => string(part.text))
           .join(""),
       );
       this.recordReason(
@@ -248,7 +254,7 @@ export class TextResponseParser {
       this.buffer = "";
     }
     const malformed = this.buffer.trim().length > 0 || this.data.length > 0;
-    const reason = transportError
+    let reason = transportError
       ? "transport_error"
       : this.failure
         ? this.reason === "provider_error"
@@ -261,21 +267,21 @@ export class TextResponseParser {
               (this.chatStream && !this.chatDone)
             ? "missing_terminal"
             : this.reason;
+    // A token limit cannot turn an unfulfilled tool call into a text continuation.
     const state = completionForReason(reason);
-    if (!this.text.trim() && state.completion === "complete") {
-      state.completion = "partial";
-      state.recovery = "none";
+    if (
+      this.unexpectedToolCall &&
+      (state.completion === "complete" || state.recovery === "continue")
+    ) {
+      reason = "UNEXPECTED_TOOL_CALL";
+    } else if (state.completion === "complete" && !this.text.trim()) {
+      reason = "empty_output";
     }
     return {
       text: this.text,
-      ...state,
+      ...completionForReason(reason),
       providerFinishReason: this.providerFinishReason,
-      finishReason:
-        !this.text.trim() &&
-        state.completion === "partial" &&
-        completionForReason(reason).completion === "complete"
-          ? "empty_output"
-          : reason,
+      finishReason: reason,
       ...(transportError ? { recovery: "retry" as const } : {}),
       requestId: this.requestId,
       usage: this.usage,

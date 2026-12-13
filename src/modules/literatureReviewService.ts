@@ -25,6 +25,7 @@ import {
   LLMNoteMetadataService,
   type LLMNoteMetadata,
 } from "./llmNoteMetadata";
+import { throwIfAborted } from "./llmproviders/shared/requestAbort";
 import type { LLMAbortSignal } from "./llmproviders/types";
 import { getPref } from "../utils/prefs";
 import { getString } from "../utils/locale";
@@ -59,6 +60,8 @@ interface PdfFileData {
   content: string;
   isBase64: boolean;
 }
+
+type ReviewSource = { parentItem: Zotero.Item; pdfAttachment: Zotero.Item };
 
 interface TargetedAnswerOptions {
   selectedTableEntries?: string[];
@@ -106,20 +109,7 @@ export class LiteratureReviewService {
     );
     const concurrency = (getPref("tableFillConcurrency" as any) as number) || 3;
 
-    // 构建父条目 → PDF 附件的映射
-    const itemPdfPairs: Array<{
-      parentItem: Zotero.Item;
-      pdfAttachment: Zotero.Item;
-    }> = [];
-    for (const pdfAtt of pdfAttachments) {
-      const parentID = pdfAtt.parentID;
-      if (parentID) {
-        const parentItem = await Zotero.Items.getAsync(parentID);
-        if (parentItem) {
-          itemPdfPairs.push({ parentItem, pdfAttachment: pdfAtt });
-        }
-      }
-    }
+    const itemPdfPairs = await this.collectReviewSources(pdfAttachments);
 
     progressCallback?.(getString("literature-review-progress-fill-tables"), 10);
 
@@ -144,7 +134,11 @@ export class LiteratureReviewService {
     // 2. 汇总表格并生成综述
     progressCallback?.(getString("literature-review-progress-aggregating"), 65);
 
-    const aggregated = this.aggregateTableContents(tableResults, itemPdfPairs);
+    const { aggregated, sources, notice } = this.prepareEvidence(
+      itemPdfPairs,
+      tableResults,
+      abortSignal,
+    );
 
     progressCallback?.(
       getString("literature-review-progress-generating-review"),
@@ -153,21 +147,16 @@ export class LiteratureReviewService {
 
     const reviewPrompt =
       prompt || getConfiguredTableReviewPrompt(getPref("tableReviewPrompt"));
-    const fullPrompt = `${reviewPrompt}\n\n以下是各文献的结构化信息表格：\n\n${aggregated}`;
-
     const reviewResponse = await LLMService.generate({
       task: "literature-review",
-      prompt: fullPrompt,
+      prompt: reviewPrompt,
       content: { kind: "text", text: aggregated, policy: "text" },
       transport: { abortSignal },
     });
     let summaryContent = reviewResponse.text;
 
     // 3. 后处理引用链接
-    summaryContent = await this.postProcessCitations(
-      summaryContent,
-      itemPdfPairs,
-    );
+    summaryContent = await this.postProcessCitations(summaryContent, sources);
 
     progressCallback?.(
       getString("literature-review-progress-creating-note"),
@@ -178,12 +167,12 @@ export class LiteratureReviewService {
     const reviewNote = await this.createStandaloneReviewNote(
       collection,
       reviewName,
-      summaryContent,
+      notice + summaryContent,
       LLMNoteMetadataService.fromResponse("literature-review", reviewResponse),
     );
 
     // 5. 为所有已纳入综述的文献添加 AI-Reviewed 标签
-    for (const { parentItem } of itemPdfPairs) {
+    for (const { parentItem } of sources) {
       try {
         const existingTags: Array<{ tag: string }> =
           (parentItem as any).getTags?.() || [];
@@ -235,20 +224,7 @@ export class LiteratureReviewService {
     );
     const forceMergeAppendedEntries = appendedTableEntries.length > 0;
 
-    const itemPdfPairs: Array<{
-      parentItem: Zotero.Item;
-      pdfAttachment: Zotero.Item;
-    }> = [];
-    const parentSeen = new Set<number>();
-    for (const pdfAtt of pdfAttachments) {
-      const parentID = pdfAtt.parentID;
-      if (!parentID || parentSeen.has(parentID)) continue;
-      const parentItem = await Zotero.Items.getAsync(parentID);
-      if (parentItem) {
-        parentSeen.add(parentID);
-        itemPdfPairs.push({ parentItem, pdfAttachment: pdfAtt });
-      }
-    }
+    const itemPdfPairs = await this.collectReviewSources(pdfAttachments);
 
     progressCallback?.(getString("literature-review-progress-fill-tables"), 10);
 
@@ -301,9 +277,10 @@ export class LiteratureReviewService {
     );
 
     progressCallback?.(getString("literature-review-progress-aggregating"), 65);
-    const aggregated = this.aggregateTableContents(
-      filteredTableResults,
+    const { aggregated, sources, notice } = this.prepareEvidence(
       itemPdfPairs,
+      filteredTableResults,
+      abortSignal,
     );
 
     const selectedEntriesInstruction =
@@ -311,23 +288,18 @@ export class LiteratureReviewService {
         ? `\n\n请仅使用以下表格条目回答问题：${selectedTableEntries.join("、")}。若条目证据不足，请明确说明。`
         : "";
 
-    const fullPrompt = `${questionPrompt}${selectedEntriesInstruction}\n\n以下是各文献的结构化信息表格：\n\n${aggregated}`;
-
     progressCallback?.(
       getString("literature-review-progress-answering-question"),
       75,
     );
     const answerResponse = await LLMService.generate({
       task: "literature-review",
-      prompt: fullPrompt,
+      prompt: questionPrompt + selectedEntriesInstruction,
       content: { kind: "text", text: aggregated, policy: "text" },
       transport: { abortSignal },
     });
     let answerContent = answerResponse.text;
-    answerContent = await this.postProcessCitations(
-      answerContent,
-      itemPdfPairs,
-    );
+    answerContent = await this.postProcessCitations(answerContent, sources);
 
     progressCallback?.(
       getString("literature-review-progress-creating-note"),
@@ -336,11 +308,56 @@ export class LiteratureReviewService {
     const note = await this.createStandaloneReviewNote(
       collection,
       noteTitle,
-      answerContent,
+      notice + answerContent,
       LLMNoteMetadataService.fromResponse("literature-review", answerResponse),
     );
     progressCallback?.(getString("literature-review-progress-completed"), 100);
     return note;
+  }
+
+  private static async collectReviewSources(
+    attachments: Zotero.Item[],
+  ): Promise<ReviewSource[]> {
+    const sources = new Map<number, ReviewSource>();
+    for (const pdfAttachment of attachments) {
+      const id = pdfAttachment.parentID;
+      if (!id || sources.has(id)) continue;
+      const parentItem = await Zotero.Items.getAsync(id);
+      if (parentItem) sources.set(id, { parentItem, pdfAttachment });
+    }
+    return [...sources.values()];
+  }
+
+  // Parallel workers finish out of order. Use one ordered list for numbering,
+  // citation links and AI-Reviewed tags, excluding failed papers from all three.
+  private static prepareEvidence(
+    items: ReviewSource[],
+    results: Map<number, string>,
+    abortSignal?: LLMAbortSignal,
+  ) {
+    throwIfAborted(abortSignal);
+    const sources = items.filter(({ parentItem }) =>
+      results.get(parentItem.id)?.trim(),
+    );
+    if (!sources.length)
+      throw new Error(getString("literature-review-no-evidence"));
+    const ordered = new Map(
+      sources.map(({ parentItem }) => [
+        parentItem.id,
+        results.get(parentItem.id)!,
+      ]),
+    );
+    const skipped = items.length - sources.length;
+    const notice = skipped
+      ? getString("literature-review-excluded-sources", {
+          args: { count: skipped },
+        }) + "\n\n"
+      : "";
+    return {
+      sources,
+      notice,
+      aggregated: this.aggregateTableContents(ordered, sources),
+    };
   }
 
   private static normalizeTableEntryName(entry: string): string {
@@ -499,14 +516,7 @@ ${entryList}
               `${task.parentItem.getField("title")}: ${error.message}`,
             );
           }
-          const fallback =
-            (await this.findTableNote(task.parentItem)) ||
-            getString("literature-review-table-append-failed-inline", {
-              args: {
-                message: error instanceof Error ? error.message : String(error),
-              },
-            });
-          results.set(task.parentItem.id, fallback);
+          throwIfAborted(abortSignal);
         }
         completed++;
         progressCallback?.(completed, total);
@@ -903,7 +913,7 @@ ${entryList}
 
       // 组装：标注 + 数据行（无表头）
       let entry = label;
-      if (nonTableContent) {
+      if (nonTableContent && dataRows) {
         entry += `\n${nonTableContent}`;
       }
       if (dataRows) {
@@ -991,14 +1001,7 @@ ${entryList}
             `[AI-Butler] 填表失败: ${task.parentItem.getField("title")}`,
             error,
           );
-          results.set(
-            task.parentItem.id,
-            getString("literature-review-table-fill-failed-inline", {
-              args: {
-                message: error instanceof Error ? error.message : String(error),
-              },
-            }),
-          );
+          throwIfAborted(abortSignal);
         }
         completed++;
         progressCallback?.(completed, total);

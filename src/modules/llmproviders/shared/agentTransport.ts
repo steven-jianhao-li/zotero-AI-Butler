@@ -427,6 +427,12 @@ export function buildAgentHttpRequest(
     url.pathname = `${base}/v1beta/models/${encodeURIComponent(model.replace(/^models\//, ""))}:${options.stream ? "streamGenerateContent" : "generateContent"}`;
     if (options.stream) url.searchParams.set("alt", "sse");
     url.hash = "";
+    // Gemini's typed `parameters` schema rejects additionalProperties.
+    const functionDeclarations = tools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parametersJsonSchema: tool.parameters,
+    }));
     return {
       protocol,
       url: url.toString(),
@@ -442,13 +448,7 @@ export function buildAgentHttpRequest(
             .map((m) => ({ text: m.content })),
         },
         contents: nativeMessages(messages, protocol),
-        ...(tools.length
-          ? {
-              tools: [
-                { functionDeclarations: tools.map((tool) => ({ ...tool })) },
-              ],
-            }
-          : {}),
+        ...(tools.length ? { tools: [{ functionDeclarations }] } : {}),
       },
     };
   }

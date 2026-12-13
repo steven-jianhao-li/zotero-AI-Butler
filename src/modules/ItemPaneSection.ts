@@ -75,6 +75,7 @@ interface ChatState {
   readonly itemId: number;
   threadId: string | null;
   pdfContent: string;
+  pdfMode?: import("./llmEndpointManager").LLMPdfProcessMode;
   isBase64: boolean;
   relatedItems: QuickChatRelatedItemRef[];
   relatedMode: QuickChatRelatedMode;
@@ -235,6 +236,7 @@ type SidebarRenderContext = {
   itemId: number;
   handleOpenAIChat: (itemId: number) => Promise<void>;
   visibilityKey: string;
+  hiddenChat?: { draft: string; threadId?: string | null };
   syncTableControls?: () => void;
   pendingTargets?: Set<SidebarAutoRefreshTarget>;
   refreshTimer?: ReturnType<typeof setTimeout>;
@@ -250,7 +252,11 @@ type SidebarSummaryNote = {
 type SidebarNoteSelection = { noteId: number; blockId: string | null };
 const sidebarNoteViews = new WeakMap<
   HTMLElement,
-  { selection?: SidebarNoteSelection; loading: boolean }
+  {
+    selection?: SidebarNoteSelection;
+    displayedContent?: string;
+    loading: boolean;
+  }
 >();
 
 type SidebarNoteEditState = {
@@ -1059,11 +1065,12 @@ function createQuickChatState(
 }
 
 function readSidebarInputs(body: HTMLElement, itemId?: number) {
-  if (!itemId || sidebarContexts.get(body)?.itemId !== itemId) return {};
+  const context = sidebarContexts.get(body);
+  if (!itemId || context?.itemId !== itemId) return {};
   return {
-    draft: body.querySelector<HTMLTextAreaElement>(
-      "#ai-butler-inline-chat textarea",
-    )?.value,
+    draft:
+      body.querySelector<HTMLTextAreaElement>("#ai-butler-inline-chat textarea")
+        ?.value ?? context.hiddenChat?.draft,
     previousTab: body.querySelector<HTMLElement>(
       '[role="tab"][aria-selected="true"]',
     )?.dataset.tabId,
@@ -1122,7 +1129,9 @@ function renderItemPaneSection(
   // Inspect this body before removing the old panels. Another reader may
   // have rendered more recently while an editor was deferring the rebuild.
   const { draft, previousTab } = readSidebarInputs(body, item?.id);
-  const threadId = sameItem ? chat?.threadId : null;
+  const threadId = sameItem
+    ? (chat?.threadId ?? previous.hiddenChat?.threadId)
+    : null;
   cleanupSidebarWorkspace(body);
   body.innerHTML = "";
   const doc = body.ownerDocument;
@@ -1165,6 +1174,8 @@ function renderItemPaneSection(
     itemId: item.id,
     handleOpenAIChat,
     visibilityKey,
+    hiddenChat:
+      draft && !visibility.quickChat ? { draft, threadId } : undefined,
   });
 
   const tabs = getAvailableSidebarTabs(visibility);
@@ -3283,19 +3294,9 @@ function renderTableSection(
         getPref("tableFillPrompt" as any) as string,
       );
 
-      // 先删除已有 AI-Table 笔记
-      const noteIDs = (item as any).getNotes?.() || [];
-      for (const nid of noteIDs) {
-        const note = await Zotero.Items.getAsync(nid);
-        if (!note) continue;
-        const tags: Array<{ tag: string }> = (note as any).getTags?.() || [];
-        if (tags.some((t) => t.tag === "AI-Table")) {
-          await note.eraseTx();
-          break;
-        }
-      }
-
-      // 找到 PDF 附件
+      // 生成期间保留旧表，并在事务内校验是否已被其他窗口修改。
+      const originalTable = await LiteratureReviewService.findTableNote(item);
+      let saved = false;
       const attachmentIDs = (item as any).getAttachments?.() || [];
       for (const attId of attachmentIDs) {
         const att = await Zotero.Items.getAsync(attId);
@@ -3306,10 +3307,19 @@ function renderTableSection(
             tableTemplate,
             fillPrompt,
           );
-          await LiteratureReviewService.saveTableNote(item, table);
+          await LiteratureReviewService.saveTableNote(
+            item,
+            table,
+            true,
+            undefined,
+            originalTable ?? "",
+          );
+          saved = true;
           break;
         }
       }
+
+      if (!saved) throw new Error(getString("task-error-no-pdf-short"));
 
       // 同一文档的资料库和阅读器都有表格，不能按全局 ID 定位。
       scheduleSidebarRefresh("table", item.id, tableContentEl);
@@ -3318,6 +3328,14 @@ function renderTableSection(
       }
     } catch (err) {
       ztoolkit.log("[AI-Butler] 重新填表失败:", err);
+      new ztoolkit.ProgressWindow(getString("itempane-regenerate"))
+        .createLine({
+          text: getString("table-fill-failed", {
+            args: { error: err instanceof Error ? err.message : String(err) },
+          }),
+          type: "fail",
+        })
+        .show();
     } finally {
       refillBtn.textContent = getString("itempane-regenerate");
       refillBtn.style.pointerEvents = "auto";
@@ -5549,6 +5567,7 @@ function renderChatArea(
         if (!isCurrentLoad()) return;
 
         if (pdfContent) {
+          currentChatState.pdfMode = pdfMode;
           currentChatState.pdfContent = pdfContent;
           currentChatState.isBase64 = isBase64;
           showPdfStatus(
@@ -5850,7 +5869,15 @@ function renderChatArea(
       if (!canContinue()) return;
 
       if (requestContext.relatedItems.length > 0) {
-        if (!conversation.some((message) => message.role === "assistant")) {
+        const hasRelatedContext = conversation
+          .slice(0, -1)
+          .some(
+            (message) =>
+              message.role === "user" &&
+              message.content.includes("\n\n<RelatedPapers ") &&
+              message.content.endsWith("</RelatedPapers>"),
+          );
+        if (!hasRelatedContext) {
           setRelatedStatus(getString("itempane-related-context-loading"));
           const relatedContextResult = await resolveQuickChatRelatedContext(
             requestContext.relatedItems,
@@ -5903,10 +5930,16 @@ function renderChatArea(
       const response = await waitWithAbort(
         LLMService.chat({
           content: {
-            kind: "legacy",
-            content: currentChatState.pdfContent,
-            isBase64: currentChatState.isBase64,
-            policy: currentChatState.isBase64 ? "pdf-base64" : "text",
+            kind: "zotero-item",
+            item,
+            attachmentMode: "default",
+            preloaded: requestState.pdfMode
+              ? {
+                  mode: requestState.pdfMode,
+                  content: requestState.pdfContent,
+                  isBase64: requestState.isBase64,
+                }
+              : undefined,
           },
           conversation,
           transport: {
@@ -6481,7 +6514,12 @@ async function resolveSidebarNoteAction(
       LLMNoteMetadataService.parseSummaryBlocks(resolved.rawHtml),
     );
     const matches = blocks.filter((block) => block.blockId === blockId);
-    if (matches.length === 1 || (blockId === null && blocks.length === 0)) {
+    if (
+      (matches.length === 1 || (blockId === null && blocks.length === 0)) &&
+      LLMNoteMetadataService.stripSidebarMetadata(
+        matches[0]?.content ?? resolved.rawHtml,
+      ) === view.displayedContent
+    ) {
       return { ...resolved, selectedBlock: matches[0], view };
     }
   }
@@ -7043,6 +7081,7 @@ async function loadNoteContent(
 
   const view = {
     selection: preferred ?? sidebarNoteViews.get(noteContent)?.selection,
+    displayedContent: undefined as string | undefined,
     loading: true,
   };
   sidebarNoteViews.set(noteContent, view);
@@ -7242,6 +7281,7 @@ async function loadNoteContent(
 
     aiNoteContent = selectedBlock?.content ?? rawNoteHtml;
     aiNoteContent = LLMNoteMetadataService.stripSidebarMetadata(aiNoteContent);
+    view.displayedContent = aiNoteContent;
 
     // 加载主题 CSS
     const { themeManager } = await import("./themeManager");

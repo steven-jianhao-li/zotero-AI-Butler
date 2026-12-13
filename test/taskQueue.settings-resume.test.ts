@@ -208,10 +208,13 @@ describe("TaskQueue settings reload and startup resume (#467)", function () {
     const Queue = TaskQueueManager as unknown as new () => TaskQueueManager;
     const queueKey = "extensions.zotero.aibutler.taskQueue";
     const promptKey = `${config.prefsPrefix}.tableReviewPrompt`;
-    const attachment = { id: 42 } as Zotero.Item;
+    const attachment = { id: 42, parentID: 41 } as Zotero.Item;
+    const parent = { id: 41, getField: () => "Example" } as Zotero.Item;
     const collection = (id: number) => ({ id }) as Zotero.Collection;
     Object.assign(Zotero, {
-      Items: { getAsync: async () => attachment },
+      Items: {
+        getAsync: async (id: number) => (id === 41 ? parent : attachment),
+      },
       Collections: { get: collection },
     });
     const original = new Queue();
@@ -245,7 +248,8 @@ describe("TaskQueue settings reload and startup resume (#467)", function () {
     const fillTables = LiteratureReviewService.fillTablesInParallel;
     const generate = LLMService.generate;
     try {
-      LiteratureReviewService.fillTablesInParallel = async () => new Map();
+      LiteratureReviewService.fillTablesInParallel = async () =>
+        new Map([[41, "Evidence"]]);
       LLMService.generate = async (request) => {
         received.push(request.prompt.split("\n")[0]);
         throw new Error("Stop after capturing the review prompt");

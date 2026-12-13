@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { setImmediate } from "node:timers";
 import { URL } from "node:url";
 import vm from "node:vm";
 import { transformSync } from "esbuild";
@@ -10,13 +11,15 @@ function fixture(language, reply, savedPrefs = {}) {
   const item = { id: 1, libraryID: 7, getField: () => "Example" };
   const pdf = { parentID: item.id };
   const requests = [];
+  const notes = [];
+  const papers = new Map([[1, item]]);
   const saves = [];
   let note;
   let failSave = false;
   const globals = {
     ztoolkit: { log() {} },
     Zotero: {
-      Items: { getAsync: async () => item },
+      Items: { getAsync: async (id) => papers.get(id) },
       DB: { executeTransaction: (callback) => callback() },
       Item: class {
         setNote(html) {
@@ -84,12 +87,16 @@ function fixture(language, reply, savedPrefs = {}) {
         ),
       }),
       "./literatureTable": table,
+      "./llmproviders/shared/requestAbort": load(
+        "modules/llmproviders/shared/requestAbort",
+        { "../../../utils/locale": locale },
+      ),
       "./llmService": {
         generate: async (request) => {
           requests.push(
             output.applyOutputLanguageToPrompt(request.prompt, {
               task: request.task,
-            }),
+            }) + (request.content.text ? "\n" + request.content.text : ""),
           );
           return {
             text:
@@ -97,7 +104,7 @@ function fixture(language, reply, savedPrefs = {}) {
                 ? typeof reply === "function"
                   ? await reply()
                   : reply
-                : "Answer",
+                : "Answer [1] [2]",
           };
         },
       },
@@ -108,10 +115,14 @@ function fixture(language, reply, savedPrefs = {}) {
     },
   );
   service.findTableNoteItem = async () => note;
-  service.postProcessCitations = async (text) => text;
-  service.createStandaloneReviewNote = async () => ({});
+  service.createStandaloneReviewNote = async (_collection, _title, text) => {
+    notes.push(text);
+    return {};
+  };
   return {
     requests,
+    notes,
+    papers,
     saves,
     service,
     item,
@@ -294,4 +305,74 @@ test("cached papers with different schemas keep their headers and report missing
   assert.ok(evidence.includes("table-missing-entries Sample"));
   assert.ok(evidence.includes("table-missing-entries 样本"));
   assert.ok(!evidence.includes("Effective"));
+});
+
+for (const task of ["review", "question"]) {
+  test(
+    task +
+      " numbers only successful papers in selection order, with one copy of the evidence",
+    async () => {
+      const { service, requests, notes, papers } = fixture("", "");
+      const tagged = [];
+      for (const id of [1, 2, 3]) {
+        papers.set(id, {
+          id,
+          key: "Key" + id,
+          getField: () => "Paper" + id,
+          addTag: (tag) => tagged.push([id, tag]),
+          saveTx: async () => {},
+        });
+      }
+      const pdfs = [1, 2, 3, 1].map((parentID) => ({ parentID }));
+      service.findTableNote = async (paper) =>
+        paper.id === 3 ? filled.replace("Ten", "FastMarker") : null;
+      service.fillTableForSinglePDF = async (paper) => {
+        if (paper.id === 2) throw new Error("Private failure detail");
+        await new Promise(setImmediate);
+        return filled.replace("Ten", "SlowMarker");
+      };
+      service.saveTableNote = async () => {};
+      if (task === "review")
+        await service.generateReview({}, pdfs, "Review", "Read");
+      else await service.generateTargetedAnswer({}, pdfs, "Question", "Ask");
+      assert.equal(requests.length, 1);
+      assert.doesNotMatch(requests[0], /Private failure|Paper2/);
+      assert.match(
+        requests[0],
+        /1 Paper1[\s\S]+SlowMarker[\s\S]+2 Paper3[\s\S]+FastMarker/,
+      );
+      assert.equal(requests[0].split("SlowMarker").length, 2);
+      assert.match(notes[0], /excluded-sources 1/);
+      assert.ok(
+        notes[0].includes(
+          "[[1]](zotero://select/library/items/Key1) [[2]](zotero://select/library/items/Key3)",
+        ),
+      );
+      assert.deepEqual(
+        tagged,
+        task === "review"
+          ? [
+              [1, "AI-Reviewed"],
+              [3, "AI-Reviewed"],
+            ]
+          : [],
+      );
+    },
+  );
+}
+
+test("all failed fills stop before any review, targeted answer or tag", async () => {
+  const f = fixture("", "");
+  let tagged = false;
+  f.item.addTag = () => {
+    tagged = true;
+  };
+  f.service.fillTableForSinglePDF = async () => {
+    throw new Error("no attachment");
+  };
+  await assert.rejects(f.review(), /no-evidence/);
+  await assert.rejects(f.append(enTemplate, ["Missing"]), /no-evidence/);
+  assert.equal(tagged, false);
+  assert.deepEqual(f.notes, []);
+  assert.deepEqual(f.requests, []);
 });

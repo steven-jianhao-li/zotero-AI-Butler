@@ -190,6 +190,13 @@ async function runProbe() {
       secondNote.setNote("<p>Second sidebar summary fixture.</p>");
       secondNote.addTag("AI-Generated");
       await secondNote.saveTx();
+      var previousTable = new host.Item("note");
+      previousTable.parentID = secondPaper.id;
+      previousTable.setNote(
+        '<pre data-ai-table-raw="true">Existing table</pre>',
+      );
+      previousTable.addTag("AI-Table");
+      await previousTable.saveTx();
       main.maximize();
       try {
         for (var sidebarFixture of [
@@ -275,6 +282,56 @@ async function runProbe() {
           }
         }
         assert(true, "sidebarViewportRecoveryAfterItemSwitch");
+
+        var visibility = JSON.parse(
+          host.Prefs.get(sidebarVisibilityPref, true),
+        );
+        visibility.table = true;
+        var findSidebar = function (query) {
+          return main.document.querySelector(
+            ".ai-butler-sidebar-shell " + query,
+          );
+        };
+        var toggleChat = async function (enabled) {
+          visibility.quickChat = enabled;
+          host.Prefs.set(
+            sidebarVisibilityPref,
+            JSON.stringify(visibility),
+            true,
+          );
+          findSidebar(".ai-butler-sidebar-refresh").click();
+          await waitFor(function () {
+            return !!findSidebar("#ai-butler-inline-chat textarea") === enabled;
+          }, "toggle quick chat");
+        };
+        await toggleChat(true);
+        var refill = findSidebar(".ai-butler-table-section button");
+        var originalId = previousTable.id;
+        refill.click();
+        assert(
+          refill.style.pointerEvents === "none",
+          "tableRegenerationStarted",
+        );
+        await waitFor(function () {
+          return refill.style.pointerEvents === "auto";
+        }, "table regeneration without a PDF");
+        var retained = await host.Items.getAsync(originalId);
+        assert(
+          secondPaper.getNotes().includes(originalId) &&
+            retained &&
+            retained.getNote().includes("Existing table"),
+          "missingPdfPreservesTable",
+        );
+        var composer = findSidebar("#ai-butler-inline-chat textarea");
+        composer.value = "Unsent question";
+        composer.dispatchEvent(new main.Event("input"));
+        await toggleChat(false);
+        await toggleChat(true);
+        assert(
+          findSidebar("#ai-butler-inline-chat textarea").value ===
+            "Unsent question",
+          "hiddenChatPreservesDraft",
+        );
       } finally {
         host.Prefs.set(sidebarVisibilityPref, previousSidebarVisibility, true);
         host.Prefs.set(sidebarTabPref, previousSidebarTab, true);

@@ -334,7 +334,7 @@ export class DataSettingsPage {
     }
   }
 
-  private resetAll(): void {
+  private async resetAll(): Promise<void> {
     const ok = Services.prompt.confirm(
       Zotero.getMainWindow() as any,
       getString("settings-data-reset-title"),
@@ -374,8 +374,7 @@ export class DataSettingsPage {
     clearPref("multiRoundPromptTemplates");
     clearPref("multiRoundPromptTemplateId");
 
-    // 任务队列本地存储
-    Zotero.Prefs.clear("extensions.zotero.aibutler.taskQueue", true);
+    await TaskQueueManager.getInstance().clearAll();
 
     new ztoolkit.ProgressWindow(getString("settings-data-progress-title"))
       .createLine({

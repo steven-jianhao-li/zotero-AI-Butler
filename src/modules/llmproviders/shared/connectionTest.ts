@@ -19,6 +19,7 @@ const reasoningModels = new Set([
   modelDefaults.openaiApiModel,
   modelDefaults.openaiCompatModel,
   modelDefaults.geminiModel,
+  "gemini-4-hydrogen",
   modelDefaults.anthropicModel,
   modelDefaults.volcanoArkModel,
   modelDefaults.deepseekModel,

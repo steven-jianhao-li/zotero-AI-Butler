@@ -962,6 +962,7 @@ export class EndpointSettingsPanel {
     const document = doc();
     const allowsEmptyKey = LLMEndpointManager.providerAllowsEmptyApiKey(
       endpoint.providerType,
+      endpoint.apiUrl,
     );
     const wrapper = document.createElementNS(
       HTML_NAMESPACE,

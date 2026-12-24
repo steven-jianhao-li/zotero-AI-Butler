@@ -1,6 +1,7 @@
 import { AgentProtocolError } from "./agentErrors";
 import { AgentStreamParser } from "./agentStream";
 import type { LLMAgentStreamUpdate } from "../agentTypes";
+import { isLocalApiUrl } from "./localEndpoint";
 import { mergeRequestHeaders } from "./requestHeaders";
 import type {
   LLMAgentMessage,
@@ -298,7 +299,11 @@ export function buildAgentHttpRequest(
   const rawUrl = options.apiUrl?.trim();
   const model = options.model?.trim();
   if (!rawUrl || !model) throw new AgentProtocolError("missing-endpoint");
-  if (providerId !== "ollama" && !options.apiKey?.trim()) {
+  if (
+    providerId !== "ollama" &&
+    !(providerId === "openai-compat" && isLocalApiUrl(rawUrl)) &&
+    !options.apiKey?.trim()
+  ) {
     throw new AgentProtocolError("missing-key");
   }
   const protocol: AgentProtocol =

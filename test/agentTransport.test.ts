@@ -375,6 +375,27 @@ describe("Native Agent transport", function () {
     ).to.equal("http://localhost:11434/v1/chat/completions");
   });
 
+  it("lets local OpenAI-compatible servers run without an API key", function () {
+    const request = buildAgentHttpRequest(
+      "openai-compat",
+      conversation,
+      tools,
+      {
+        ...options,
+        apiUrl: "http://127.0.0.1:8000/v1",
+        apiKey: "",
+      },
+    );
+    expect(request.url).to.equal("http://127.0.0.1:8000/v1/chat/completions");
+    expect(request.headers).not.to.have.property("Authorization");
+    expect(() =>
+      buildAgentHttpRequest("openai-compat", conversation, tools, {
+        ...options,
+        apiKey: "",
+      }),
+    ).to.throw(AgentProtocolError);
+  });
+
   it("rejects invalid endpoints for every protocol without exposing the configured URL", function () {
     for (const providerId of [
       "openai",

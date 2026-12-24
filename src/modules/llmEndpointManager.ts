@@ -2,6 +2,7 @@ import modelDefaults from "../utils/modelDefaults.json";
 import { getString } from "../utils/locale";
 import { getPref, getUserPref, setPref } from "../utils/prefs";
 import { defaultCompatibleModel } from "./llmproviders/shared/generationParams";
+import { isLocalApiUrl } from "./llmproviders/shared/localEndpoint";
 import type { ProviderId } from "./apiKeyManager";
 import { normalizeReasoningEffortSetting } from "./llmproviders/shared/reasoning";
 import type { LLMReasoningEffortSetting } from "./llmproviders/types";
@@ -217,8 +218,14 @@ export class LLMEndpointManager {
     return this.providerDefaults(safeProviderType(providerType)).label;
   }
 
-  static providerAllowsEmptyApiKey(providerType: string): boolean {
-    return safeProviderType(providerType) === "ollama";
+  static providerAllowsEmptyApiKey(
+    providerType: string,
+    apiUrl?: string,
+  ): boolean {
+    const type = safeProviderType(providerType);
+    if (type === "ollama") return true;
+    // Self-hosted OpenAI-compatible servers usually run without a key.
+    return type === "openai-compat" && isLocalApiUrl(apiUrl);
   }
 
   static isEndpointUsable(
@@ -228,7 +235,7 @@ export class LLMEndpointManager {
       endpoint.apiUrl.trim().length > 0 &&
       endpoint.model.trim().length > 0 &&
       (endpoint.apiKey.trim().length > 0 ||
-        this.providerAllowsEmptyApiKey(endpoint.providerType))
+        this.providerAllowsEmptyApiKey(endpoint.providerType, endpoint.apiUrl))
     );
   }
 
@@ -441,7 +448,7 @@ export class LLMEndpointManager {
     if (!endpoint.name.trim()) missing.push("name");
     if (!endpoint.apiUrl.trim()) missing.push("apiUrl");
     if (
-      !this.providerAllowsEmptyApiKey(endpoint.providerType) &&
+      !this.providerAllowsEmptyApiKey(endpoint.providerType, endpoint.apiUrl) &&
       !endpoint.apiKey.trim()
     ) {
       missing.push("apiKey");

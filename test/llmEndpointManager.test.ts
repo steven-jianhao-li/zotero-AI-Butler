@@ -294,6 +294,27 @@ describe("LLMEndpointManager", function () {
     });
   });
 
+  it("allows keyless OpenAI-compatible endpoints only on local hosts", function () {
+    const local: LLMEndpoint = {
+      ...makeEndpoint("local"),
+      providerType: "openai-compat",
+      apiUrl: "http://localhost:8000/v1",
+      apiKey: "",
+      model: "local-model",
+    };
+    const hosted: LLMEndpoint = {
+      ...local,
+      apiUrl: "https://api.openai.com/v1/chat/completions",
+    };
+
+    expect(LLMEndpointManager.validateEndpoint(local)).to.deep.equal([]);
+    expect(LLMEndpointManager.isEndpointUsable(local)).to.equal(true);
+    expect(LLMEndpointManager.validateEndpoint(hosted)).to.deep.equal([
+      "apiKey",
+    ]);
+    expect(LLMEndpointManager.isEndpointUsable(hosted)).to.equal(false);
+  });
+
   it("returns selected enabled endpoints for multi-model summaries", function () {
     LLMEndpointManager.saveEndpoints([
       makeEndpoint("a"),

@@ -11,6 +11,7 @@ import {
   providerNoPdfProcessed,
   providerRequestFailed,
 } from "./shared/localizedErrors";
+import { isLocalApiUrl } from "./shared/localEndpoint";
 import {
   deriveVersionedModelsUrl,
   parseModelListResponse,
@@ -67,7 +68,9 @@ export class OpenAICompatProvider implements ILlmProvider {
     const apiUrl = this.normalizeChatCompletionsUrl(rawApiUrl);
     const apiKey = (options.apiKey || "").trim();
     if (!apiUrl) throw new Error(providerMissingApiUrl());
-    if (!apiKey) throw new Error(providerMissingApiKey());
+    if (!apiKey && !isLocalApiUrl(apiUrl)) {
+      throw new Error(providerMissingApiKey());
+    }
     return { apiUrl, apiKey };
   }
 
@@ -92,7 +95,7 @@ export class OpenAICompatProvider implements ILlmProvider {
     return mergeRequestHeaders(
       {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
       },
       customHeaders,
     );

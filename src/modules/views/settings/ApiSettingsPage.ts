@@ -1914,7 +1914,10 @@ export class ApiSettingsPage {
       if (!options.apiUrl?.trim())
         throw new Error(getString("settings-api-error-missing-api-url"));
       if (
-        !LLMEndpointManager.providerAllowsEmptyApiKey(providerId) &&
+        !LLMEndpointManager.providerAllowsEmptyApiKey(
+          providerId,
+          options.apiUrl,
+        ) &&
         !options.apiKey?.trim()
       ) {
         throw new Error(getString("settings-api-error-missing-api-key"));
@@ -3073,6 +3076,7 @@ export class ApiSettingsPage {
           (endpoint.apiKey.trim() ||
             LLMEndpointManager.providerAllowsEmptyApiKey(
               endpoint.providerType,
+              endpoint.apiUrl,
             )),
       );
       if (!hasUsableEndpoint) {

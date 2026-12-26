@@ -426,6 +426,25 @@ async function runProbe() {
     } finally {
       tab.remove();
     }
+    // Zotero 10+ rejects the old single-library lookup with multiple rows selected.
+    var tree = main.ZoteroPane.collectionsView;
+    var multiSelect =
+      typeof main.ZoteroPane.getSelectedLibraryIDs === "function" &&
+      typeof tree.restoreSelection === "function";
+    if (multiSelect) {
+      var rows = [];
+      for (var name of ["First collection", "Second collection"]) {
+        var collection = new host.Collection();
+        collection.name = name;
+        await collection.saveTx();
+        rows.push("C" + collection.id);
+      }
+      await tree.restoreSelection(rows);
+      assert(
+        main.ZoteroPane.getSelectedCollections().length === 2,
+        "multiSelection",
+      );
+    }
     await waitForPromise(host.AIButler.hooks.onOpenSettings(), "open settings");
     var dashboard;
     await waitFor(function () {
@@ -442,6 +461,17 @@ async function runProbe() {
     }, "dashboard settings");
     assert(true, "settings");
     var settingsDoc = dashboard.document;
+    if (multiSelect) {
+      var agentError = settingsDoc.querySelector(".agent-ui-error");
+      await waitFor(function () {
+        return (
+          agentError.textContent ||
+          settingsDoc.querySelector(".agent-session-row.is-active")
+        );
+      }, "Agent session initialization");
+      assert(!agentError.textContent, "agentWithMultipleCollections");
+      await tree.selectLibrary(host.Libraries.userLibraryID);
+    }
     function editBatch(size, interval) {
       settingsDoc.getElementById("settings-nav-api").click();
       var sizeInput = settingsDoc.getElementById("setting-batchSize");

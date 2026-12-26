@@ -1,7 +1,10 @@
 import { expect } from "chai";
-import { getSelectedCollection } from "../src/utils/collectionSelection";
+import {
+  getSelectedCollection,
+  getSelectedLibraryID,
+} from "../src/utils/collectionSelection";
 
-describe("collection selection compatibility", function () {
+describe("collection and library selection compatibility", function () {
   let originalCollectionsGet: typeof Zotero.Collections.get;
 
   before(function () {
@@ -67,5 +70,27 @@ describe("collection selection compatibility", function () {
     expect(
       getSelectedCollection({ getSelectedCollection: () => false }),
     ).to.equal(null);
+  });
+
+  it("uses the first selected library without calling the removed singular API", function () {
+    const pane = {
+      getSelectedLibraryIDs: () => [42, 84],
+      getSelectedLibraryID: () => {
+        throw new Error("Single selection required");
+      },
+    };
+    expect(getSelectedLibraryID(pane)).to.equal(42);
+    expect(
+      getSelectedLibraryID({ ...pane, getSelectedLibraryIDs: () => [] }),
+    ).to.equal(null);
+  });
+
+  it("supports older panes and missing library selections", function () {
+    const legacy = { getSelectedLibraryID: () => 84 };
+    expect(getSelectedLibraryID(legacy)).to.equal(84);
+    expect(
+      getSelectedLibraryID({ getSelectedLibraryID: () => false }),
+    ).to.equal(null);
+    expect(getSelectedLibraryID(null)).to.equal(null);
   });
 });

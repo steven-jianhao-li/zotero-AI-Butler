@@ -13,6 +13,7 @@ await build({
       "geminiProvider",
       "anthropicProvider",
       "openaiCompatProvider",
+      "openaiCompatLocalKey",
       "llmTruncation",
       "openaiResponsesParser",
       "requestHeaders",

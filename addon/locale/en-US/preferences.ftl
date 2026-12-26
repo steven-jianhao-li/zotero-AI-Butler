@@ -79,6 +79,7 @@ endpoint-optional = Optional
 endpoint-toggle-key = Show/hide key
 endpoint-api-key-label = API Key
 endpoint-api-key-required-label = API Key *
+endpoint-local-key-help = Leave this blank if your local server does not require authentication. Otherwise, enter the server's API key.
 endpoint-ollama-key-help = Ollama local services usually do not need an API key. If your service requires authentication, enter a Bearer token.
 endpoint-api-key-help = Required. A single API key for this provider, stored securely on this device.
 endpoint-fetch-models = Fetch Models

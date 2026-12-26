@@ -375,6 +375,48 @@ describe("Native Agent transport", function () {
     ).to.equal("http://localhost:11434/v1/chat/completions");
   });
 
+  it("lets local OpenAI-compatible servers run without an API key", function () {
+    const request = buildAgentHttpRequest(
+      "openai-compat",
+      conversation,
+      tools,
+      {
+        ...options,
+        apiUrl: "http://127.0.0.1:8000/v1",
+        apiKey: "",
+      },
+    );
+    expect(request.url).to.equal("http://127.0.0.1:8000/v1/chat/completions");
+    expect(request.headers).not.to.have.property("Authorization");
+    expect(() =>
+      buildAgentHttpRequest("openai-compat", conversation, tools, {
+        ...options,
+        apiKey: "",
+      }),
+    ).to.throw(AgentProtocolError);
+  });
+
+  it("trims local Agent keys before deciding whether to send Authorization", function () {
+    const local = { ...options, apiUrl: "http://localhost:8000/v1" };
+    const request = (apiKey: string) =>
+      buildAgentHttpRequest("openai-compat", conversation, tools, {
+        ...local,
+        apiKey,
+      });
+    expect(request(" \t ").headers).not.to.have.property("Authorization");
+    expect(request(" test-key ").headers.Authorization).to.equal(
+      "Bearer test-key",
+    );
+    expect(() =>
+      buildAgentHttpRequest("openai-compat", conversation, tools, {
+        ...options,
+        apiKey: "  ",
+      }),
+    )
+      .to.throw(AgentProtocolError)
+      .with.property("code", "missing-key");
+  });
+
   it("rejects invalid endpoints for every protocol without exposing the configured URL", function () {
     for (const providerId of [
       "openai",

@@ -102,6 +102,53 @@ describe("LLMEndpointManager", function () {
     });
   });
 
+  it("never imports an OpenAI key for a keyless local endpoint, including on resync", function () {
+    const url = "http://192.168.1.20:8000/v1";
+    Zotero.Prefs.set(prefName("provider"), "openai-compat", true);
+    Zotero.Prefs.set(prefName("openaiCompatApiUrl"), url, true);
+    Zotero.Prefs.set(prefName("openaiCompatApiKey"), "  ", true);
+    Zotero.Prefs.set(prefName("openaiCompatModel"), "local-model", true);
+    Zotero.Prefs.set(prefName("openaiApiKey"), "unrelated-key", true);
+
+    const [local] = LLMEndpointManager.getEndpoints();
+    expect(local.apiKey).to.equal("");
+    expect(LLMEndpointManager.isEndpointUsable(local)).to.equal(true);
+    Zotero.Prefs.set(prefName("openaiApiUrl"), url + "/responses", true);
+    LLMEndpointManager.syncLegacyPrimaryEndpointFromPrefs();
+    expect(LLMEndpointManager.getEndpoints()[0].apiKey).to.equal("");
+
+    Zotero.Prefs.set(prefName("openaiCompatApiKey"), " local-token ", true);
+    LLMEndpointManager.syncLegacyPrimaryEndpointFromPrefs();
+    expect(LLMEndpointManager.getEndpoints()[0].apiKey).to.equal("local-token");
+  });
+
+  it("limits legacy OpenAI key reuse to the same hosted origin", function () {
+    Zotero.Prefs.set(prefName("provider"), "openai-compat", true);
+    Zotero.Prefs.set(prefName("openaiApiKey"), "legacy-key", true);
+    Zotero.Prefs.set(
+      prefName("openaiApiUrl"),
+      "https://api.openai.com/v1/responses",
+      true,
+    );
+    Zotero.Prefs.set(
+      prefName("openaiCompatApiUrl"),
+      "https://api.openai.com/v1/chat/completions",
+      true,
+    );
+    expect(LLMEndpointManager.getEndpoints()[0].apiKey).to.equal("legacy-key");
+
+    for (const url of [
+      "https://example.invalid/v1",
+      "http://api.openai.com/v1",
+      "ftp://localhost/v1",
+      "not a URL",
+    ]) {
+      Zotero.Prefs.set(prefName("openaiCompatApiUrl"), url, true);
+      LLMEndpointManager.syncLegacyPrimaryEndpointFromPrefs();
+      expect(LLMEndpointManager.getEndpoints()[0].apiKey, url).to.equal("");
+    }
+  });
+
   it("defaults official OpenAI endpoints to medium reasoning effort", function () {
     Zotero.Prefs.set(prefName("llmEndpoints"), "[]", true);
     Zotero.Prefs.set(prefName("provider"), "openai", true);
@@ -292,6 +339,27 @@ describe("LLMEndpointManager", function () {
       apiKey: "",
       model: "llama3.2",
     });
+  });
+
+  it("allows keyless OpenAI-compatible endpoints only on local hosts", function () {
+    const local: LLMEndpoint = {
+      ...makeEndpoint("local"),
+      providerType: "openai-compat",
+      apiUrl: "http://localhost:8000/v1",
+      apiKey: "",
+      model: "local-model",
+    };
+    const hosted: LLMEndpoint = {
+      ...local,
+      apiUrl: "https://api.openai.com/v1/chat/completions",
+    };
+
+    expect(LLMEndpointManager.validateEndpoint(local)).to.deep.equal([]);
+    expect(LLMEndpointManager.isEndpointUsable(local)).to.equal(true);
+    expect(LLMEndpointManager.validateEndpoint(hosted)).to.deep.equal([
+      "apiKey",
+    ]);
+    expect(LLMEndpointManager.isEndpointUsable(hosted)).to.equal(false);
   });
 
   it("returns selected enabled endpoints for multi-model summaries", function () {

@@ -132,9 +132,23 @@ Google AI Studio 免费层级对不同模型有不同的速率限制。查看可
 1. 打开 **AI 管家仪表盘** → **快捷设置**
 2. 进入 **模型平台** 页面，添加或展开 **OpenAI 兼容**
 3. 填写以下信息：
-   - **API 密钥**：从第三方平台控制台获取
+   - **API 密钥**：从第三方平台控制台获取；本机或局域网内的 OpenAI 兼容服务（地址为 `localhost`、`127.0.0.1`、`192.168.x.x` 等）未开启鉴权时可留空
    - **API 地址**：填写上表Base URL或参考平台官方文档
    - **模型名称**：从平台官方文档获取（注意大小写和格式）
+
+### 本地 OpenAI 兼容服务示例（Rapid-MLX）
+
+[Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) 是 Apple Silicon Mac 上的本地推理服务，提供 OpenAI 兼容接口。
+
+1. 安装（需要 Python 3.12+）：`pip install rapid-mlx`
+2. 在单独的终端中启动服务（保持运行）：`rapid-mlx serve qwen3.5-4b-4bit --port 8000`
+3. 在插件中添加 **OpenAI 兼容** 模型：
+   - **API 密钥**：留空
+   - **API 地址**：`http://localhost:8000/v1`
+   - **模型名称**：`qwen3.5-4b-4bit`（也可点击获取模型列表）
+4. 本地模型通常不支持直接上传 PDF，请将 **PDF 处理方式** 设为 **文本提取** 或 **MinerU**
+
+> Rapid-MLX 官方构建默认会发送匿名使用统计；如需关闭，可用 `rapid-mlx --no-telemetry serve qwen3.5-4b-4bit --port 8000` 启动（仅对本次运行生效）。
 
 ### 硅基流动配置示例
 

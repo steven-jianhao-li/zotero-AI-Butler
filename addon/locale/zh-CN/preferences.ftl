@@ -79,6 +79,7 @@ endpoint-optional = 可留空
 endpoint-toggle-key = 显示/隐藏密钥
 endpoint-api-key-label = API 密钥
 endpoint-api-key-required-label = API 密钥 *
+endpoint-local-key-help = 本机或局域网服务未启用鉴权时可留空。若已启用鉴权，请填写该服务的 API 密钥。
 endpoint-ollama-key-help = Ollama 本地服务通常无需 API 密钥；如服务设置了鉴权，可填写 Bearer token。
 endpoint-api-key-help = 【必填】该供应商的单个 API 密钥，将安全存储在本地。
 endpoint-fetch-models = 获取模型

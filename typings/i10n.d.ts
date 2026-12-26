@@ -407,6 +407,7 @@ export type FluentMessageId =
   | 'endpoint-fetch-models'
   | 'endpoint-fetching-models'
   | 'endpoint-follow-global'
+  | 'endpoint-local-key-help'
   | 'endpoint-max-api-switch'
   | 'endpoint-max-api-switch-help'
   | 'endpoint-model-empty'

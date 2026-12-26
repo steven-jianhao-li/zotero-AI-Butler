@@ -396,6 +396,27 @@ describe("Native Agent transport", function () {
     ).to.throw(AgentProtocolError);
   });
 
+  it("trims local Agent keys before deciding whether to send Authorization", function () {
+    const local = { ...options, apiUrl: "http://localhost:8000/v1" };
+    const request = (apiKey: string) =>
+      buildAgentHttpRequest("openai-compat", conversation, tools, {
+        ...local,
+        apiKey,
+      });
+    expect(request(" \t ").headers).not.to.have.property("Authorization");
+    expect(request(" test-key ").headers.Authorization).to.equal(
+      "Bearer test-key",
+    );
+    expect(() =>
+      buildAgentHttpRequest("openai-compat", conversation, tools, {
+        ...options,
+        apiKey: "  ",
+      }),
+    )
+      .to.throw(AgentProtocolError)
+      .with.property("code", "missing-key");
+  });
+
   it("rejects invalid endpoints for every protocol without exposing the configured URL", function () {
     for (const providerId of [
       "openai",

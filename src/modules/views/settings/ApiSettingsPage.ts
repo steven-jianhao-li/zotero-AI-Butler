@@ -321,8 +321,7 @@ export class ApiSettingsPage {
           getString("settings-api-compatible-api-key-required"),
           this.createPasswordInput(
             "openaiCompatApiKey",
-            (getPref("openaiCompatApiKey") as string) ||
-              (getPref("openaiApiKey") as string),
+            LLMEndpointManager.getLegacyApiKey("openai-compat"),
             "sk-...",
             "openai-compat",
           ),

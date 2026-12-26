@@ -1,18 +1,21 @@
-/**
- * Whether an API URL points at this machine or a private network.
- *
- * Self-hosted OpenAI-compatible servers (llama.cpp server, vLLM, Rapid-MLX,
- * ...) usually run without authentication, so an API key is optional there.
- * Hosted APIs keep requiring one.
- */
-export function isLocalApiUrl(apiUrl: string | undefined): boolean {
-  let host: string;
+/** Parse supported API URLs without exposing credentials in URL errors. */
+export function parseHttpApiUrl(apiUrl: string | undefined): URL | undefined {
+  if (!apiUrl) return undefined;
   try {
-    host = new URL(String(apiUrl || "").trim()).hostname.toLowerCase();
+    const url = new URL(apiUrl.trim());
+    return url.protocol === "http:" || url.protocol === "https:"
+      ? url
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
-  host = host.replace(/^\[|\]$/g, "");
+}
+
+/** Only local HTTP(S) endpoints qualify for a keyless OpenAI-compatible request. */
+export function isLocalApiUrl(apiUrl: string | undefined): boolean {
+  const url = parseHttpApiUrl(apiUrl);
+  if (!url) return false;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$|\.$/g, "");
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||

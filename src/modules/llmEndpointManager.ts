@@ -2,7 +2,10 @@ import modelDefaults from "../utils/modelDefaults.json";
 import { getString } from "../utils/locale";
 import { getPref, getUserPref, setPref } from "../utils/prefs";
 import { defaultCompatibleModel } from "./llmproviders/shared/generationParams";
-import { isLocalApiUrl } from "./llmproviders/shared/localEndpoint";
+import {
+  isLocalApiUrl,
+  parseHttpApiUrl,
+} from "./llmproviders/shared/localEndpoint";
 import type { ProviderId } from "./apiKeyManager";
 import { normalizeReasoningEffortSetting } from "./llmproviders/shared/reasoning";
 import type { LLMReasoningEffortSetting } from "./llmproviders/types";
@@ -509,7 +512,7 @@ export class LLMEndpointManager {
       id: LEGACY_PRIMARY_ENDPOINT_ID,
       name: defaults.label,
       providerType,
-      apiUrl: this.getLegacyApiUrl(providerType) || defaults.apiUrl,
+      apiUrl: this.getLegacyApiUrl(providerType),
       apiKey: this.getLegacyApiKey(providerType),
       model:
         providerType === "openai-compat"
@@ -526,7 +529,7 @@ export class LLMEndpointManager {
   private static getLegacyApiUrl(
     providerType: LLMEndpointProviderType,
   ): string {
-    const keyByProvider: Record<LLMEndpointProviderType, string> = {
+    const keyByProvider = {
       openai: "openaiApiUrl",
       "openai-compat": "openaiCompatApiUrl",
       google: "geminiApiUrl",
@@ -534,14 +537,15 @@ export class LLMEndpointManager {
       openrouter: "openRouterApiUrl",
       volcanoark: "volcanoArkApiUrl",
       ollama: "ollamaApiUrl",
-    };
-    return String(getPref(keyByProvider[providerType] as any) || "").trim();
+    } as const;
+    return (
+      getPref(keyByProvider[providerType])?.trim() ||
+      PROVIDER_DEFAULTS[providerType].apiUrl
+    );
   }
 
-  private static getLegacyApiKey(
-    providerType: LLMEndpointProviderType,
-  ): string {
-    const keyByProvider: Record<LLMEndpointProviderType, string> = {
+  static getLegacyApiKey(providerType: LLMEndpointProviderType): string {
+    const keyByProvider = {
       openai: "openaiApiKey",
       "openai-compat": "openaiCompatApiKey",
       google: "geminiApiKey",
@@ -549,12 +553,18 @@ export class LLMEndpointManager {
       openrouter: "openRouterApiKey",
       volcanoark: "volcanoArkApiKey",
       ollama: "ollamaApiKey",
-    };
-    const value = String(getPref(keyByProvider[providerType] as any) || "");
-    if (providerType === "openai-compat" && !value.trim()) {
-      return String(getPref("openaiApiKey") || "").trim();
-    }
-    return value.trim();
+    } as const;
+    const value = getPref(keyByProvider[providerType])?.trim() || "";
+    if (providerType !== "openai-compat" || value) return value;
+
+    // Early versions shared a key between the two OpenAI APIs. Never copy it
+    // to a local service or a different origin during migration or resync.
+    const target = parseHttpApiUrl(this.getLegacyApiUrl(providerType));
+    if (!target || isLocalApiUrl(target.href)) return "";
+    const source = parseHttpApiUrl(this.getLegacyApiUrl("openai"));
+    return source?.origin === target.origin
+      ? getPref("openaiApiKey")?.trim() || ""
+      : "";
   }
 
   private static getLegacyModel(providerType: LLMEndpointProviderType): string {

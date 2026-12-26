@@ -60,6 +60,9 @@ describe("OpenAI-compatible API key on local servers", function () {
       "http://10.0.0.5/v1",
       "http://172.16.0.2:8000",
       "http://studio.local:8000/v1",
+      "https://studio.localhost:8443/v1",
+      "http://localhost.:8000/v1",
+      "https://studio.local./v1",
     ]) {
       expect(isLocalApiUrl(url), url).to.equal(true);
     }
@@ -68,11 +71,26 @@ describe("OpenAI-compatible API key on local servers", function () {
       "https://api.deepseek.com/v1/chat/completions",
       "http://172.32.0.1/v1",
       "http://localhost.example.com/v1",
+      "ftp://localhost/v1",
+      "ws://127.0.0.1:8000/v1",
+      "file://studio.local/v1",
       "not a url",
       "",
     ]) {
       expect(isLocalApiUrl(url), url).to.equal(false);
     }
+  });
+
+  it("does not send keyless requests to non-HTTP endpoints", async function () {
+    const result = await provider
+      .listModels({
+        ...options,
+        apiUrl: "ftp://localhost/v1",
+        apiKey: "",
+      })
+      .catch((error: Error) => error);
+    expect(result).to.be.instanceOf(Error);
+    expect(requests).to.have.length(0);
   });
 
   it("sends no Authorization header to a keyless local server", async function () {

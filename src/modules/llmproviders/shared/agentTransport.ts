@@ -1,7 +1,7 @@
 import { AgentProtocolError } from "./agentErrors";
 import { AgentStreamParser } from "./agentStream";
 import type { LLMAgentStreamUpdate } from "../agentTypes";
-import { isLocalApiUrl } from "./localEndpoint";
+import { isLocalApiUrl, parseHttpApiUrl } from "./localEndpoint";
 import { mergeRequestHeaders } from "./requestHeaders";
 import type {
   LLMAgentMessage,
@@ -181,16 +181,8 @@ export function validateAgentTurn(
 }
 
 function apiUrl(raw: string): URL {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    // Avoid exposing the configured URL, which can contain sensitive parameters.
-    throw new AgentProtocolError("invalid-url");
-  }
-  if (!["http:", "https:"].includes(url.protocol)) {
-    throw new AgentProtocolError("invalid-url");
-  }
+  const url = parseHttpApiUrl(raw);
+  if (!url) throw new AgentProtocolError("invalid-url");
   return url;
 }
 
@@ -298,11 +290,12 @@ export function buildAgentHttpRequest(
   validateAgentMessages(messages);
   const rawUrl = options.apiUrl?.trim();
   const model = options.model?.trim();
+  const apiKey = options.apiKey?.trim() || "";
   if (!rawUrl || !model) throw new AgentProtocolError("missing-endpoint");
   if (
+    !apiKey &&
     providerId !== "ollama" &&
-    !(providerId === "openai-compat" && isLocalApiUrl(rawUrl)) &&
-    !options.apiKey?.trim()
+    !(providerId === "openai-compat" && isLocalApiUrl(rawUrl))
   ) {
     throw new AgentProtocolError("missing-key");
   }
@@ -328,7 +321,7 @@ export function buildAgentHttpRequest(
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  if (options.apiKey) headers.Authorization = `Bearer ${options.apiKey}`;
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   const common: JsonObject = {
     ...(options.temperature !== undefined
       ? { temperature: options.temperature }
@@ -392,7 +385,7 @@ export function buildAgentHttpRequest(
   }
   if (protocol === "anthropic") {
     delete headers.Authorization;
-    headers["x-api-key"] = options.apiKey || "";
+    headers["x-api-key"] = apiKey;
     headers["anthropic-version"] = "2023-06-01";
     const temperature =
       options.temperature !== undefined &&
@@ -424,7 +417,7 @@ export function buildAgentHttpRequest(
   }
   if (protocol === "google") {
     delete headers.Authorization;
-    headers["x-goog-api-key"] = options.apiKey || "";
+    headers["x-goog-api-key"] = apiKey;
     const url = apiUrl(rawUrl);
     const base = url.pathname
       .replace(/\/+$/, "")

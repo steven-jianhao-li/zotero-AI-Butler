@@ -846,8 +846,9 @@ export class EndpointSettingsPanel {
       background: "var(--ai-surface)",
     });
 
-    details.appendChild(this.renderApiUrlField(endpoint));
-    details.appendChild(this.renderApiKeyField(endpoint));
+    const apiUrl = this.renderApiUrlField(endpoint);
+    details.appendChild(apiUrl.group);
+    details.appendChild(this.renderApiKeyField(endpoint, apiUrl.input));
     details.appendChild(this.renderModelField(endpoint));
     details.appendChild(this.renderCustomHeadersField(endpoint));
     details.appendChild(this.renderPdfProcessModeField(endpoint));
@@ -858,7 +859,7 @@ export class EndpointSettingsPanel {
     return details;
   }
 
-  private renderApiUrlField(endpoint: LLMEndpoint): HTMLElement {
+  private renderApiUrlField(endpoint: LLMEndpoint) {
     const document = doc();
     const group = document.createElementNS(
       HTML_NAMESPACE,
@@ -955,15 +956,35 @@ export class EndpointSettingsPanel {
     description.appendChild(preview);
     group.appendChild(description);
     this.updateEndpointPreview(endpoint, preview);
-    return group;
+    return { group, input: apiUrlInput };
   }
 
-  private renderApiKeyField(endpoint: LLMEndpoint): HTMLElement {
+  private renderApiKeyField(
+    endpoint: LLMEndpoint,
+    apiUrlInput: HTMLInputElement,
+  ): HTMLElement {
     const document = doc();
-    const allowsEmptyKey = LLMEndpointManager.providerAllowsEmptyApiKey(
-      endpoint.providerType,
-      endpoint.apiUrl,
-    );
+    const required = {
+      label: t("endpoint-api-key-required-label"),
+      placeholder: "sk-...",
+      help: t("endpoint-api-key-help"),
+    };
+    const optional = {
+      label: t("endpoint-api-key-label"),
+      placeholder: t("endpoint-optional"),
+      help:
+        endpoint.providerType === "ollama"
+          ? t("endpoint-ollama-key-help")
+          : t("endpoint-local-key-help"),
+    };
+    const keyHints = () =>
+      LLMEndpointManager.providerAllowsEmptyApiKey(
+        endpoint.providerType,
+        apiUrlInput.value,
+      )
+        ? optional
+        : required;
+    let hints = keyHints();
     const wrapper = document.createElementNS(
       HTML_NAMESPACE,
       "div",
@@ -979,7 +1000,7 @@ export class EndpointSettingsPanel {
       `endpoint-${endpoint.id}-key`,
       "password",
       endpoint.apiKey,
-      allowsEmptyKey ? t("endpoint-optional") : "sk-...",
+      hints.placeholder,
     );
     Object.assign(apiKeyInput.style, {
       flex: "1 1 auto",
@@ -1019,17 +1040,18 @@ export class EndpointSettingsPanel {
 
     wrapper.appendChild(apiKeyInput);
     wrapper.appendChild(toggleButton);
-    return createFormGroup(
-      allowsEmptyKey
-        ? t("endpoint-api-key-label")
-        : t("endpoint-api-key-required-label"),
-      wrapper,
-      fieldDescription(
-        allowsEmptyKey
-          ? t("endpoint-ollama-key-help")
-          : t("endpoint-api-key-help"),
-      ),
-    );
+    const group = createFormGroup(hints.label, wrapper, hints.help);
+    if (endpoint.providerType === "openai-compat") {
+      apiUrlInput.addEventListener("input", () => {
+        const next = keyHints();
+        if (next === hints) return;
+        hints = next;
+        apiKeyInput.placeholder = hints.placeholder;
+        group.querySelector("label")!.textContent = hints.label;
+        group.querySelector(".form-description")!.textContent = hints.help;
+      });
+    }
+    return group;
   }
 
   private renderModelField(endpoint: LLMEndpoint): HTMLElement {

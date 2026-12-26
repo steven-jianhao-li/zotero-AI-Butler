@@ -54,7 +54,9 @@ for (const version of [
   "7.0.32",
   "8.0",
   "10.0.6",
+  "11.0",
   "11.0-beta.1",
+  "12.0-beta.1",
   "7.0.0-beta.95+build.1",
   "11.0-beta.1+b551fb670",
 ]) {
@@ -421,7 +423,7 @@ test("one XPI contains both host manifests without lowering modern support", () 
   );
   const manifest = JSON.parse(zip.readAsText("manifest.json"));
   assert.equal(manifest.applications.zotero.strict_min_version, "7.0.0");
-  assert.equal(manifest.applications.zotero.strict_max_version, "10.*");
+  assert.equal(manifest.applications.zotero.strict_max_version, "11.*");
   const legacy = zip.readAsText("install.rdf");
   assert.match(legacy, /<em:minVersion>6\.0\.27<\/em:minVersion>/);
   assert.match(legacy, /<em:maxVersion>6\.\*<\/em:maxVersion>/);

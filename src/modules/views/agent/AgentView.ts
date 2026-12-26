@@ -6,6 +6,7 @@ import {
   type AgentSession,
 } from "../../agent/types";
 import { LLMEndpointManager } from "../../llmEndpointManager";
+import { getSelectedLibraryID } from "../../../utils/collectionSelection";
 import { AgentTimeline } from "./AgentTimeline";
 import { AgentTrajectory } from "./AgentTrajectory";
 import { button, documentOf, element, t } from "./dom";
@@ -687,7 +688,7 @@ export class AgentView extends BaseView {
           selectedItemIds: [...session.options.selectedItemIds],
           libraryID: session.events.length
             ? session.options.libraryID
-            : Zotero.getActiveZoteroPane()?.getSelectedLibraryID() || 1,
+            : (getSelectedLibraryID() ?? session.options.libraryID),
         },
       };
       this.drafts.set(id, draft);

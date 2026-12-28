@@ -24,9 +24,14 @@ export async function noteHtmlToMarkdown(html: string): Promise<string> {
 
       service.addRule("zoteroMath", {
         filter: (node: HTMLElement) =>
-          node.nodeName === "SPAN" && node.classList.contains("math"),
-        replacement: (_content: string, node: HTMLElement) =>
-          node.textContent || "",
+          ["SPAN", "PRE"].includes(node.nodeName) &&
+          node.classList.contains("math"),
+        replacement: (_content: string, node: HTMLElement) => {
+          const formula = node.textContent || "";
+          return node.nodeName === "PRE"
+            ? `\n\n${formula.trim()}\n\n`
+            : formula;
+        },
       });
 
       const markdown = service.turndown(sanitizeHtmlForMarkdown(html));
@@ -100,7 +105,9 @@ function appendMarkdownNode(node: Node, lines: string[]): void {
     return;
   }
   if (tag === "pre") {
-    lines.push(`\`\`\`\n${text}\n\`\`\``);
+    lines.push(
+      element.classList.contains("math") ? text : `\`\`\`\n${text}\n\`\`\``,
+    );
     return;
   }
   if (tag === "table") {

@@ -1,7 +1,7 @@
 {
   "repository": "steven-jianhao-li/zotero-AI-Butler",
-  "updatedAt": "2026-12-28T06:50:58.277Z",
-  "totalDownloads": 234829,
+  "updatedAt": "2026-12-28T22:37:01.256Z",
+  "totalDownloads": 236009,
   "releaseCount": 133,
   "assetCount": 132,
   "releases": [
@@ -12,7 +12,7 @@
         {
           "id": 945897399,
           "name": "zotero-ai-butler.xpi",
-          "downloads": 4980
+          "downloads": 6118
         }
       ]
     },
@@ -23,7 +23,7 @@
         {
           "id": 873064139,
           "name": "zotero-ai-butler.xpi",
-          "downloads": 15064
+          "downloads": 15080
         }
       ]
     },
@@ -34,7 +34,7 @@
         {
           "id": 836062424,
           "name": "zotero-ai-butler.xpi",
-          "downloads": 3304
+          "downloads": 3305
         }
       ]
     },
@@ -155,7 +155,7 @@
         {
           "id": 493523204,
           "name": "zotero-ai-butler.xpi",
-          "downloads": 15690
+          "downloads": 15715
         }
       ]
     },

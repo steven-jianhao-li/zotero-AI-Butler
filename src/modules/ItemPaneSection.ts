@@ -7316,6 +7316,29 @@ async function loadNoteContent(
         .replace(/<\/?(?:span|br|p|div|em|strong|code|sup|sub)\b[^>]*>/gi, ""); // 移除常见 HTML 标签，保留 LaTeX 比较符号
     };
 
+    // Only Zotero's native <pre class="math"> denotes a formula. Keep code
+    // and other preformatted text out of all legacy delimiter replacements.
+    const renderPreformatted = (element: string): string => {
+      const pre = /^<pre\b([^>]*)>([\s\S]*)<\/pre>$/i.exec(element);
+      const classes = pre?.[1].match(/\sclass\s*=\s*(["'])(.*?)\1/i)?.[2];
+      if (!pre || !classes?.split(/\s+/).includes("math")) return element;
+      const innerContent = pre[2];
+      const unescaped = decodeMathHtmlEntities(innerContent).trim();
+      const latex = stripMathDelimiters(unescaped);
+      try {
+        const rendered = katex.renderToString(cleanLatex(latex), {
+          throwOnError: false,
+          displayMode: true,
+          output: "html",
+          trust: true,
+          strict: false,
+        });
+        return `<div class="katex-scroll-container" style="display:block;width:100%;max-width:100%;min-width:0;overflow-x:auto;overflow-y:hidden;contain:inline-size;"><div class="katex-display">${rendered}</div></div>`;
+      } catch {
+        return `<code>${innerContent}</code>`;
+      }
+    };
+
     // Pre-render LaTeX formulas BEFORE XML validation
     // This prevents LaTeX syntax (like \begin{cases}) from causing XML parsing errors
     const renderLatexFormulas = (content: string): string => {
@@ -7340,26 +7363,6 @@ async function loadNoteContent(
             );
           }
           return match;
-        },
-      );
-
-      result = result.replace(
-        /<pre\b[^>]*class="[^"]*\bmath\b[^"]*"[^>]*>([\s\S]*?)<\/pre>/g,
-        (_match: string, innerContent: string) => {
-          const unescaped = decodeMathHtmlEntities(innerContent).trim();
-          const latex = stripMathDelimiters(unescaped);
-          try {
-            const rendered = katex.renderToString(cleanLatex(latex), {
-              throwOnError: false,
-              displayMode: true,
-              output: "html",
-              trust: true,
-              strict: false,
-            });
-            return `<div class="katex-scroll-container" style="display:block;width:100%;max-width:100%;min-width:0;overflow-x:auto;overflow-y:hidden;contain:inline-size;"><div class="katex-display">${rendered}</div></div>`;
-          } catch {
-            return `<code>${innerContent}</code>`;
-          }
         },
       );
 
@@ -7439,11 +7442,6 @@ async function loadNoteContent(
         },
       );
 
-      // Dollar signs inside code are not formula delimiters
-      result = result.replace(/<code\b[\s\S]*?<\/code>/g, (code) =>
-        code.replace(/\$/g, "&#36;"),
-      );
-
       // 3. Render legacy block formulas $$...$$ (backward compatibility)
       result = result.replace(
         /\$\$([\s\S]*?)\$\$/g,
@@ -7502,8 +7500,12 @@ async function loadNoteContent(
 
     const previewContent = hideSidebarNoteTitle(doc, aiNoteContent);
 
-    // Render LaTeX first (before XML validation)
-    const latexRenderedContent = renderLatexFormulas(previewContent);
+    const latexRenderedContent = previewContent
+      .split(/(<code\b[\s\S]*?<\/code>|<pre\b[\s\S]*?<\/pre>)/gi)
+      .map((part, index) =>
+        index % 2 ? renderPreformatted(part) : renderLatexFormulas(part),
+      )
+      .join("");
 
     const sanitizedContent = normalizeHtmlFragmentForXhtml(
       doc,

@@ -868,8 +868,13 @@ function noteFixture({
         },
       },
       "./noteMarkdown": {
+        ...run(compile("modules/noteMarkdown.ts"), {}),
         addZoteroNoteOverflowGuards: (html) => html,
         replaceInlineMath,
+      },
+      katex: {
+        renderToString: (latex, { displayMode }) =>
+          `[${displayMode ? "block" : "inline"} ${latex}]`,
       },
       "./themeManager": {
         themeManager: {
@@ -952,20 +957,24 @@ test("copy, edit and delete follow the displayed block when another panel remove
   assert.match(reader.content.innerHTML, /Block-Y/);
 });
 
-test("the preview keeps dollar signs in code and still renders legacy formulas", async () => {
+test("the preview renders legacy math only outside code and preformatted text (#481)", async () => {
   const { replaceInlineMath } = run(compile("modules/noteMarkdown.ts"), {});
   const { open, setBlocks } = noteFixture({
     replaceInlineMath: (html) =>
       replaceInlineMath(html, (formula) => `[formula ${formula}]`),
   });
-  setBlocks(
-    "$x$ <code>df$price * df$count</code> <code>kill $$; wait $$</code>",
-  );
+  const code = [
+    "<code>df$price * df$count</code>",
+    "<code>kill $$; wait $$</code>",
+    '<pre><code class="language-tex">\\(x_i\\) and $y$</code></pre>',
+    "<pre>\\(x_i\\) and $$x$$</pre>",
+    '<pre class="language-math">$$source$$</pre>',
+    '<pre data-class="math">$$source$$</pre>',
+  ].join(" ");
+  setBlocks(`$x$ ${code} \\(y\\) <pre class="math">$$z$$</pre>`);
   const { content } = await open();
-  assert.match(
-    content.innerHTML.replaceAll("&#36;", "$"),
-    /\[formula x\] <code>df\$price \* df\$count<\/code> <code>kill \$\$; wait \$\$<\/code>/,
-  );
+  assert.ok(content.innerHTML.includes(`[formula x] ${code} [formula y]`));
+  assert.ok(content.innerHTML.includes("[block z]"));
 });
 
 test("confirmed deletions in two panels remove only the displayed versions", async () => {

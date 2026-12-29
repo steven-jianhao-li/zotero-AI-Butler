@@ -800,7 +800,10 @@ test("save controls belong to the editor's own section even with duplicate IDs",
   assert.equal(other.style.display, undefined);
 });
 
-function noteFixture({ confirmDelete = false } = {}) {
+function noteFixture({
+  confirmDelete = false,
+  replaceInlineMath = (html) => html,
+} = {}) {
   const locale = {
     getString: (key, options) =>
       options?.args?.label ?? options?.args?.model ?? key,
@@ -865,8 +868,13 @@ function noteFixture({ confirmDelete = false } = {}) {
         },
       },
       "./noteMarkdown": {
+        ...run(compile("modules/noteMarkdown.ts"), {}),
         addZoteroNoteOverflowGuards: (html) => html,
-        replaceInlineMath: (html) => html,
+        replaceInlineMath,
+      },
+      katex: {
+        renderToString: (latex, { displayMode }) =>
+          `[${displayMode ? "block" : "inline"} ${latex}]`,
       },
       "./themeManager": {
         themeManager: {
@@ -947,6 +955,26 @@ test("copy, edit and delete follow the displayed block when another panel remove
   await reader.edit();
   assert.equal(reader.content.contentEditable, "true");
   assert.match(reader.content.innerHTML, /Block-Y/);
+});
+
+test("the preview renders legacy math only outside code and preformatted text (#481)", async () => {
+  const { replaceInlineMath } = run(compile("modules/noteMarkdown.ts"), {});
+  const { open, setBlocks } = noteFixture({
+    replaceInlineMath: (html) =>
+      replaceInlineMath(html, (formula) => `[formula ${formula}]`),
+  });
+  const code = [
+    "<code>df$price * df$count</code>",
+    "<code>kill $$; wait $$</code>",
+    '<pre><code class="language-tex">\\(x_i\\) and $y$</code></pre>',
+    "<pre>\\(x_i\\) and $$x$$</pre>",
+    '<pre class="language-math">$$source$$</pre>',
+    '<pre data-class="math">$$source$$</pre>',
+  ].join(" ");
+  setBlocks(`$x$ ${code} \\(y\\) <pre class="math">$$z$$</pre>`);
+  const { content } = await open();
+  assert.ok(content.innerHTML.includes(`[formula x] ${code} [formula y]`));
+  assert.ok(content.innerHTML.includes("[block z]"));
 });
 
 test("confirmed deletions in two panels remove only the displayed versions", async () => {

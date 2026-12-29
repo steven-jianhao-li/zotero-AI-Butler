@@ -2,6 +2,7 @@ import { expect } from "chai";
 import {
   buildFollowUpChatPairNoteHtml,
   decodeMathHtmlEntities,
+  escapeHtml,
   markdownToDisplayHtml,
   markdownToZoteroNoteHtml,
   normalizeLatexForKatex,
@@ -45,6 +46,168 @@ describe("note Markdown rendering", function () {
     const html = markdownToZoteroNoteHtml("Compare $a < b & c$ safely.");
 
     expect(html).to.contain('<span class="math">$a &lt; b &amp; c$</span>');
+  });
+
+  it("keeps code unchanged in saved notes", function () {
+    const code = [
+      "# Compare both groups",
+      "r2 = 1 - np.sum((y - p)**2) / np.sum((y - m)**2)",
+      "",
+      "",
+      "cost = df$price * df$count",
+    ].join("\n");
+    const html = markdownToZoteroNoteHtml(
+      `Run \`echo $HOME $PATH\` for $x_1$:\n\n\`\`\`\n${code}\n\`\`\`\n\n**Done**`,
+    );
+
+    expect(html).to.contain(`>${code}\n</code></pre>`);
+    expect(html).to.contain(">echo $HOME $PATH</code>");
+    expect(html).to.contain('<span class="math">$x_1$</span>');
+    expect(html).to.contain("<strong>Done</strong>");
+  });
+
+  it("keeps backticks inside formulas", function () {
+    for (const formula of [
+      "P(\\text{`a'}) + P(\\text{`b'})",
+      "P(\\mathrm{`a'}) + P(\\mathrm{`b'})",
+      "\\verb|`a`|",
+      "a ` b ` c",
+      "P(`a') + P(`b')",
+      "\\text{`sample \\textbf{A}'} + \\text{`sample \\textbf{B}'}",
+    ]) {
+      const html = markdownToZoteroNoteHtml(`$${formula}$\n\n$$${formula}$$`);
+      expect(html).to.contain(`$${escapeHtml(formula)}$</span>`);
+      expect(html).to.contain(`$$${escapeHtml(formula)}$$</pre>`);
+    }
+  });
+
+  it("keeps bold spans around inline code distinct from adjacent bold text", function () {
+    const html = markdownToZoteroNoteHtml(
+      "**Run `a**2 + b**2` here**. **Done**",
+    );
+    expect(html).to.contain("<strong>Run <code");
+    expect(html).to.contain(
+      ">a**2 + b**2</code> here</strong>. <strong>Done</strong>",
+    );
+  });
+
+  it("keeps indented math between display delimiters even with blank lines", function () {
+    const math = "x_i +\n\n    y_i";
+    for (const source of ["$$\n" + math + "\n$$", "\\[\n" + math + "\n\\]"]) {
+      expect(markdownToZoteroNoteHtml(source)).to.contain(
+        ">$$" + math + "$$</pre>",
+      );
+      expect(markdownToDisplayHtml(source)).to.contain('class="katex-display"');
+    }
+    const environment = "\\begin{align}\n\n    x &= y\n\n\\end{align}";
+    expect(markdownToDisplayHtml(environment)).to.contain(
+      'class="katex-display"',
+    );
+    expect(markdownToDisplayHtml("\\(\n" + math + "\n\\)")).to.contain(
+      'class="katex-inline"',
+    );
+  });
+
+  it("limits code spans to a Markdown block, allowing wrapped lines", function () {
+    for (const source of [
+      "- Use a single ` as the separator\n- Sample `$a$ * $b$`.",
+      "## A single `\nSample `$a$ * $b$`.",
+      "Sample `$a$ *\n$b$`.",
+    ]) {
+      for (const render of [markdownToZoteroNoteHtml, markdownToDisplayHtml]) {
+        expect(render(source), source).to.contain(">$a$ * $b$</code>");
+      }
+    }
+  });
+
+  it("keeps separate TeX quotations next to inline code (#481)", function () {
+    const a = "P(\\text{`a'})";
+    const b = "P(\\text{`b'})";
+    for (const [open, close] of [
+      ["$", "$"],
+      ["\\(", "\\)"],
+      ["$$", "$$"],
+      ["\\[", "\\]"],
+    ]) {
+      const pair = open + a + close + " and " + open + b + close;
+      const html = markdownToZoteroNoteHtml(pair + " with `df$x * df$y`.");
+      const delimiter = open === "$$" || open === "\\[" ? "$$" : "$";
+      expect(html.match(/class="math"/g), pair).to.have.length(2);
+      for (const formula of [a, b]) {
+        expect(html).to.contain(
+          ">" + delimiter + escapeHtml(formula) + delimiter + "<",
+        );
+      }
+      expect(html).to.contain(">df$x * df$y</code>");
+    }
+  });
+
+  it("keeps escaped backticks and literal placeholder text separate from math", function () {
+    const html = markdownToZoteroNoteHtml(
+      "Use \\` around $x$ or `x`. AIBUTLERCODEBLOCK0END \\`.",
+    );
+    expect(html).to.contain('<span class="math">$x$</span>');
+    expect(html).to.contain(">x</code>. AIBUTLERCODEBLOCK0END `.");
+  });
+
+  it("keeps prices and formula placeholders from changing inline code (#481)", function () {
+    for (const code of [
+      "echo $HOME $PATH",
+      "FORMULA_INLINE_0_END AI_BUTLER_FORMULA_INLINE_0_END AIBUTLERFORMULAI0END",
+    ]) {
+      const source = "Price $5 and `" + code + "` for $x$.";
+      const note = markdownToZoteroNoteHtml(source);
+      const display = markdownToDisplayHtml(source);
+      for (const html of [note, display]) {
+        expect(html).to.contain("Price $5 and <code");
+        expect(html).to.contain(">" + code + "</code> for ");
+      }
+      expect(note).to.contain('<span class="math">$x$</span>');
+      expect(display.match(/class="katex-inline"/g)).to.have.length(1);
+    }
+  });
+
+  it("keeps code between two formulas after punctuation (#481)", function () {
+    for (const code of ["a**2 + b**2", "\\(x+y\\)", "echo '$HOME $PATH'"]) {
+      const source = "$x$，用 `" + code + "` 求 $y$。";
+      const note = markdownToZoteroNoteHtml(source);
+      const display = markdownToDisplayHtml(source);
+      for (const html of [note, display]) {
+        expect(html).to.contain(">" + escapeHtml(code) + "</code>");
+      }
+      expect(note.match(/class="math"/g)).to.have.length(2);
+      expect(display.match(/class="katex-inline"/g)).to.have.length(2);
+    }
+  });
+
+  it("recognizes code inside lists and quotes without hiding indented math", function () {
+    for (const source of [
+      "1. First.\n    $x$\n2. Next\n\n       a**2 + b**2 + $code$",
+      "- First.\n\n    $x$\n\n  ~~~r\n  a**2 + b**2 + $code$\n  ~~~",
+      "> - $x$\n>   ```r\n>   a**2 + b**2 + $code$\n>   ```",
+    ]) {
+      const note = markdownToZoteroNoteHtml(source);
+      const display = markdownToDisplayHtml(source);
+      for (const html of [note, display]) {
+        expect(html, source).to.contain(">a**2 + b**2 + $code$\n</code>");
+      }
+      expect(note, source).to.contain('<span class="math">$x$</span>');
+      expect(display.match(/class="katex-inline"/g), source).to.have.length(1);
+    }
+  });
+
+  it("protects code fences of different lengths, indented code and unfinished fences", function () {
+    const code = "a**2 + b**2 + df$x * df$y";
+    for (const source of [
+      "~~~r\n" + code + "\n~~~",
+      "````md\n```r\n" + code + "\n```\n````",
+      "    " + code,
+      "```r\n" + code,
+    ]) {
+      const html = markdownToZoteroNoteHtml("For $z$:\n\n" + source);
+      expect(html, source).to.contain(code);
+      expect(html.match(/class="math"/g), source).to.have.length(1);
+    }
   });
 
   it("keeps tagged equations in display math mode (#346)", function () {

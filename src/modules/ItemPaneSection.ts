@@ -7439,6 +7439,11 @@ async function loadNoteContent(
         },
       );
 
+      // Dollar signs inside code are not formula delimiters
+      result = result.replace(/<code\b[\s\S]*?<\/code>/g, (code) =>
+        code.replace(/\$/g, "&#36;"),
+      );
+
       // 3. Render legacy block formulas $$...$$ (backward compatibility)
       result = result.replace(
         /\$\$([\s\S]*?)\$\$/g,

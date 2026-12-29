@@ -164,13 +164,20 @@ export function replaceInlineMath(
 
 export function markdownToZoteroNoteHtml(markdown: string): string {
   const formulas: ProtectedFormula[] = [];
-  let processedMarkdown = stripInvalidXmlChars(markdown);
+  const protectedCode = protectDisplayCode(stripInvalidXmlChars(markdown));
+  const restoreCode = (text: string): string =>
+    text.replace(
+      /AIBUTLERCODEBLOCK(\d+)END/g,
+      (match, index: string) =>
+        protectedCode.codeBlocks[parseInt(index, 10)] ?? match,
+    );
+  let processedMarkdown = protectedCode.text;
 
   processedMarkdown = processedMarkdown.replace(
     /(\$\$|\\\[)([\s\S]*?)(\$\$|\\\])/g,
     (_match, _start, formula) => {
       const placeholder = `FORMULA_BLOCK_${formulas.length}_END`;
-      formulas.push({ content: formula.trim(), isBlock: true });
+      formulas.push({ content: restoreCode(formula.trim()), isBlock: true });
       return `\n\n${placeholder}\n\n`;
     },
   );
@@ -179,7 +186,7 @@ export function markdownToZoteroNoteHtml(markdown: string): string {
 
   processedMarkdown = replaceInlineMath(processedMarkdown, (formula) => {
     const placeholder = `FORMULA_INLINE_${formulas.length}_END`;
-    formulas.push({ content: formula.trim(), isBlock: false });
+    formulas.push({ content: restoreCode(formula.trim()), isBlock: false });
     return placeholder;
   });
 
@@ -188,6 +195,8 @@ export function markdownToZoteroNoteHtml(markdown: string): string {
     /\*\*([^\*\n]+?)\*\*/g,
     "<strong>$1</strong>",
   );
+
+  processedMarkdown = restoreCode(processedMarkdown);
 
   marked.setOptions({
     breaks: true,

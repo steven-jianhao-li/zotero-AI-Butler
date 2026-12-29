@@ -2,6 +2,7 @@ import { expect } from "chai";
 import {
   buildFollowUpChatPairNoteHtml,
   decodeMathHtmlEntities,
+  escapeHtml,
   markdownToDisplayHtml,
   markdownToZoteroNoteHtml,
   normalizeLatexForKatex,
@@ -45,6 +46,32 @@ describe("note Markdown rendering", function () {
     const html = markdownToZoteroNoteHtml("Compare $a < b & c$ safely.");
 
     expect(html).to.contain('<span class="math">$a &lt; b &amp; c$</span>');
+  });
+
+  it("keeps code unchanged in saved notes", function () {
+    const code = [
+      "# Compare both groups",
+      "r2 = 1 - np.sum((y - p)**2) / np.sum((y - m)**2)",
+      "",
+      "",
+      "cost = df$price * df$count",
+    ].join("\n");
+    const html = markdownToZoteroNoteHtml(
+      `Run \`echo $HOME $PATH\` for $x_1$:\n\n\`\`\`\n${code}\n\`\`\`\n\n**Done**`,
+    );
+
+    expect(html).to.contain(`>${code}\n</code></pre>`);
+    expect(html).to.contain(">echo $HOME $PATH</code>");
+    expect(html).to.contain('<span class="math">$x_1$</span>');
+    expect(html).to.contain("<strong>Done</strong>");
+  });
+
+  it("keeps backticks inside formulas", function () {
+    const formula = "P(\\text{`a'}) + P(\\text{`b'})";
+    const html = markdownToZoteroNoteHtml(`$${formula}$\n\n$$${formula}$$`);
+
+    expect(html).to.contain(`$${escapeHtml(formula)}$</span>`);
+    expect(html).to.contain(`$$${escapeHtml(formula)}$$</pre>`);
   });
 
   it("keeps tagged equations in display math mode (#346)", function () {

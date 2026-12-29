@@ -800,7 +800,10 @@ test("save controls belong to the editor's own section even with duplicate IDs",
   assert.equal(other.style.display, undefined);
 });
 
-function noteFixture({ confirmDelete = false } = {}) {
+function noteFixture({
+  confirmDelete = false,
+  replaceInlineMath = (html) => html,
+} = {}) {
   const locale = {
     getString: (key, options) =>
       options?.args?.label ?? options?.args?.model ?? key,
@@ -866,7 +869,7 @@ function noteFixture({ confirmDelete = false } = {}) {
       },
       "./noteMarkdown": {
         addZoteroNoteOverflowGuards: (html) => html,
-        replaceInlineMath: (html) => html,
+        replaceInlineMath,
       },
       "./themeManager": {
         themeManager: {
@@ -947,6 +950,22 @@ test("copy, edit and delete follow the displayed block when another panel remove
   await reader.edit();
   assert.equal(reader.content.contentEditable, "true");
   assert.match(reader.content.innerHTML, /Block-Y/);
+});
+
+test("the preview keeps dollar signs in code and still renders legacy formulas", async () => {
+  const { replaceInlineMath } = run(compile("modules/noteMarkdown.ts"), {});
+  const { open, setBlocks } = noteFixture({
+    replaceInlineMath: (html) =>
+      replaceInlineMath(html, (formula) => `[formula ${formula}]`),
+  });
+  setBlocks(
+    "$x$ <code>df$price * df$count</code> <code>kill $$; wait $$</code>",
+  );
+  const { content } = await open();
+  assert.match(
+    content.innerHTML.replaceAll("&#36;", "$"),
+    /\[formula x\] <code>df\$price \* df\$count<\/code> <code>kill \$\$; wait \$\$<\/code>/,
+  );
 });
 
 test("confirmed deletions in two panels remove only the displayed versions", async () => {

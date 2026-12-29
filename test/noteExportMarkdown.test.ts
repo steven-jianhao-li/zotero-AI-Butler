@@ -11,9 +11,12 @@ const source = [
 ].join("\n");
 
 describe("note Markdown export", function () {
-  const globals = globalThis as any;
+  const globals = globalThis as unknown as {
+    ztoolkit: unknown;
+    DOMParser: typeof DOMParser;
+  };
   let previousToolkit: unknown;
-  let previousDOMParser: unknown;
+  let previousDOMParser: typeof DOMParser;
 
   beforeEach(function () {
     previousToolkit = globals.ztoolkit;
@@ -25,6 +28,26 @@ describe("note Markdown export", function () {
     globals.ztoolkit = previousToolkit;
     globals.DOMParser = previousDOMParser;
   });
+
+  async function exportWithFallback(html: string): Promise<string> {
+    const failure = new Error("DOMParser unavailable");
+    let logged: unknown;
+    globals.ztoolkit = {
+      log(_message: string, error: unknown) {
+        logged = error;
+      },
+    };
+    globals.DOMParser = class extends previousDOMParser {
+      parseFromString(...args: Parameters<DOMParser["parseFromString"]>) {
+        // Let Turndown probe the parser with an empty string first.
+        if (args[0] && logged !== failure) throw failure;
+        return super.parseFromString(...args);
+      }
+    };
+    const markdown = await noteHtmlToMarkdown(html);
+    expect(logged).to.equal(failure);
+    return markdown;
+  }
 
   it("keeps block formulas unescaped", async function () {
     const markdown = await noteHtmlToMarkdown(markdownToZoteroNoteHtml(source));
@@ -48,20 +71,43 @@ describe("note Markdown export", function () {
   });
 
   it("does not fence block formulas in the built-in fallback", async function () {
-    const NativeDOMParser = globals.DOMParser;
-    let calls = 0;
-    // Failing once makes the Turndown path give up.
-    globals.DOMParser = class {
-      constructor() {
-        calls += 1;
-        if (calls === 1) throw new Error("DOMParser unavailable");
-        return new NativeDOMParser();
-      }
-    };
+    const markdown = await exportWithFallback(markdownToZoteroNoteHtml(source));
 
-    const markdown = await noteHtmlToMarkdown(markdownToZoteroNoteHtml(source));
-
-    expect(calls).to.be.greaterThan(1);
     expect(markdown).to.equal(`${source}\n`);
+  });
+
+  it("keeps fallback formulas and following paragraphs inside ordered items", async function () {
+    const markdown = await exportWithFallback(
+      '<ol start="9"><li>First</li><li>Let <span class="math">$x_i$</span> be given.' +
+        '<pre class="math">$$a_1 &lt; b\n+ \\frac{x_i}{2}$$</pre>' +
+        "<p>Then continue.</p></li></ol>",
+    );
+
+    expect(markdown).to.equal(
+      "9. First\n\n10. Let $x_i$ be given.\n\n    $$a_1 < b\n    + \\frac{x_i}{2}$$\n\n    Then continue.\n",
+    );
+  });
+
+  it("separates consecutive formulas from quoted text in the fallback", async function () {
+    const markdown = await exportWithFallback(
+      '<blockquote><p>Proof</p><pre class="math">$$a_1$$</pre>' +
+        '<pre class="math">$$b_2$$</pre><p>Done.</p></blockquote>',
+    );
+
+    expect(markdown).to.equal(
+      "> Proof\n>\n> $$a_1$$\n>\n> $$b_2$$\n>\n> Done.\n",
+    );
+  });
+
+  it("keeps quoted math and fenced code distinct in a fallback list", async function () {
+    const markdown = await exportWithFallback(
+      "<ul><li><p>Step</p><blockquote>" +
+        '<pre class="math">$$x_1\n+ x_2$$</pre><pre><code>a_b</code></pre>' +
+        "</blockquote></li><li>Next</li></ul>",
+    );
+
+    expect(markdown).to.equal(
+      "- Step\n\n  > $$x_1\n  > + x_2$$\n  >\n  > ```\n  > a_b\n  > ```\n\n- Next\n",
+    );
   });
 });

@@ -1,4 +1,4 @@
-import { marked } from "marked";
+import { marked, type Token } from "marked";
 import katex from "katex";
 import { getString } from "../utils/locale";
 
@@ -162,41 +162,52 @@ export function replaceInlineMath(
   return renderedText + text.slice(copiedUntil);
 }
 
-export function markdownToZoteroNoteHtml(markdown: string): string {
+/** Use markers absent from the source, including literal examples inside code. */
+function createFormulaStore(markdown: string) {
+  let prefix = "AIBUTLERFORMULA";
+  while (markdown.includes(prefix)) prefix += "X";
   const formulas: ProtectedFormula[] = [];
-  const protectedCode = protectDisplayCode(stripInvalidXmlChars(markdown));
-  const restoreCode = (text: string): string =>
-    text.replace(
-      /AIBUTLERCODEBLOCK(\d+)END/g,
-      (match, index: string) =>
-        protectedCode.codeBlocks[parseInt(index, 10)] ?? match,
-    );
-  let processedMarkdown = protectedCode.text;
-
-  processedMarkdown = processedMarkdown.replace(
-    /(\$\$|\\\[)([\s\S]*?)(\$\$|\\\])/g,
-    (_match, _start, formula) => {
-      const placeholder = `FORMULA_BLOCK_${formulas.length}_END`;
-      formulas.push({ content: restoreCode(formula.trim()), isBlock: true });
-      return `\n\n${placeholder}\n\n`;
+  return {
+    push(content: string, isBlock: boolean) {
+      const index = formulas.push({ content: content.trim(), isBlock }) - 1;
+      return `${prefix}${isBlock ? "B" : "I"}${index}END`;
     },
+    restore(
+      html: string,
+      render: (content: string, isBlock: boolean) => string,
+      unwrapInline: boolean,
+    ) {
+      const standalone = unwrapInline ? "[BI]" : "B";
+      const pattern = new RegExp(
+        `<p>\\s*${prefix}${standalone}(\\d+)END\\s*</p>|${prefix}[BI](\\d+)END`,
+        "g",
+      );
+      return html.replace(pattern, (match, paragraphIndex, index) => {
+        const formula = formulas[Number(paragraphIndex ?? index)];
+        return formula ? render(formula.content, formula.isBlock) : match;
+      });
+    },
+  };
+}
+
+export function markdownToZoteroNoteHtml(markdown: string): string {
+  const source = stripInvalidXmlChars(markdown);
+  const formulas = createFormulaStore(source);
+  const processedMarkdown = mapOutsideMarkdownCode(
+    source,
+    (text) => {
+      text = text.replace(
+        /(\$\$|\\\[)([\s\S]*?)(\$\$|\\\])/g,
+        (_match, _start, formula) => `\n\n${formulas.push(formula, true)}\n\n`,
+      );
+
+      text = normalizeMarkdownBlockBoundaries(text);
+      return replaceInlineMath(text, (formula) =>
+        formulas.push(formula, false),
+      );
+    },
+    (text) => text.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>"),
   );
-
-  processedMarkdown = normalizeMarkdownBlockBoundaries(processedMarkdown);
-
-  processedMarkdown = replaceInlineMath(processedMarkdown, (formula) => {
-    const placeholder = `FORMULA_INLINE_${formulas.length}_END`;
-    formulas.push({ content: restoreCode(formula.trim()), isBlock: false });
-    return placeholder;
-  });
-
-  processedMarkdown = processedMarkdown.replace(
-    // eslint-disable-next-line no-useless-escape
-    /\*\*([^\*\n]+?)\*\*/g,
-    "<strong>$1</strong>",
-  );
-
-  processedMarkdown = restoreCode(processedMarkdown);
 
   marked.setOptions({
     breaks: true,
@@ -206,16 +217,7 @@ export function markdownToZoteroNoteHtml(markdown: string): string {
   let html = marked.parse(processedMarkdown) as string;
   html = html.replace(/\s+style="[^"]*"/g, "");
 
-  html = html.replace(
-    /<p>\s*FORMULA_BLOCK_(\d+)_END\s*<\/p>|<p>\s*FORMULA_INLINE_(\d+)_END\s*<\/p>|FORMULA_(BLOCK|INLINE)_(\d+)_END/g,
-    (_match, blockIndex, paragraphInlineIndex, _type, inlineIndex) => {
-      const formulaData =
-        formulas[parseInt(blockIndex ?? paragraphInlineIndex ?? inlineIndex)];
-      if (!formulaData) return _match;
-
-      return zoteroNoteMathHtml(formulaData.content, formulaData.isBlock);
-    },
-  );
+  html = formulas.restore(html, zoteroNoteMathHtml, true);
 
   return addZoteroNoteOverflowGuards(html);
 }
@@ -259,20 +261,103 @@ function normalizeMarkdownBlockBoundaries(markdown: string): string {
 const DISPLAY_MATH_ENVIRONMENTS =
   "equation\\*?|align\\*?|gather\\*?|multline\\*?|eqnarray\\*?";
 
-function protectDisplayCode(markdown: string): {
-  text: string;
-  codeBlocks: string[];
-} {
-  const codeBlocks: string[] = [];
-  const protect = (match: string): string => {
-    const placeholder = `AIBUTLERCODEBLOCK${codeBlocks.length}END`;
-    codeBlocks.push(match);
-    return placeholder;
+/**
+ * Keep formulas on each side of code independent. Markdown formatting can
+ * span inline code, so apply it to the rejoined fragments before restoring code.
+ */
+function mapOutsideMarkdownCode(
+  markdown: string,
+  transform: (text: string) => string,
+  format: (text: string) => string = (text) => text,
+): string {
+  const source = markdown.replace(/\r\n?/g, "\n");
+  if (!/`|~{3}| {4}|\t/.test(source)) return format(transform(source));
+
+  const parts: string[] = [];
+  const code: string[] = [];
+  let start = 0;
+  const protect = (from: number, to: number) => {
+    parts.push(transform(source.slice(start, from)));
+    code.push(source.slice(from, to));
+    start = to;
   };
-  const text = markdown
-    .replace(/```[\s\S]*?```/g, protect)
-    .replace(/`[^`\n]+`/g, protect);
-  return { text, codeBlocks };
+
+  // An earlier equation can contain indented lines and TeX quotation marks.
+  // A price followed by shell code can also look like a dollar formula.
+  // Only treat backticks as math with a TeX command or a closing quote.
+  const math = new RegExp(
+    [
+      /\$\$[\s\S]*?\$\$/.source,
+      /\\\[[\s\S]*?\\\]/.source,
+      /\\\([\s\S]*?\\\)/.source,
+      // Consume plain formulas too, so their closing $ cannot reopen math.
+      /\$(?!\$)[^$\n`]+\$(?!\$)/.source,
+      /\$(?=[^$\n`]*\\[a-zA-Z])[^$\n]+\$/.source,
+      /\$(?![\d\s$])[^$\n`]*`[^$\n`]*[`'][^$\n]*\$/.source,
+      String.raw`\\begin\{(${DISPLAY_MATH_ENVIRONMENTS})\}[\s\S]*?\\end\{\1\}`,
+    ].join("|"),
+    "g",
+  );
+  let formula = math.exec(source);
+  function insideMath(offset: number): boolean {
+    while (formula && (formula.index < start || math.lastIndex <= offset)) {
+      // Discard any delimiter that was inside a previously protected snippet.
+      if (formula.index < start) math.lastIndex = start;
+      formula = math.exec(source);
+    }
+    return !!formula && formula.index < offset;
+  }
+
+  function protectInline(from: number, to: number) {
+    const text = source.slice(from, to);
+    const opener = /\\[\\`]|`+/g;
+    let match: RegExpExecArray | null;
+    while ((match = opener.exec(text))) {
+      if (match[0].startsWith("\\") || insideMath(from + match.index)) continue;
+      const span = marked.Lexer.rules.inline.gfm.code.exec(
+        text.slice(match.index),
+      );
+      if (!span) continue;
+      opener.lastIndex = match.index + span[0].length;
+      protect(from + match.index, from + opener.lastIndex);
+    }
+  }
+
+  // Marked removes list and quote prefixes from child tokens, but preserves
+  // their line numbers. Scan inline spans within one Markdown block at a time.
+  const offsets = [0];
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === "\n") offsets.push(i + 1);
+  }
+  function visit(tokens: Token[], line: number) {
+    for (const token of tokens) {
+      const nextLine = line + (token.raw.match(/\n/g)?.length ?? 0);
+      if (token.type === "list") {
+        visit(token.items, line);
+      } else if (token.type === "list_item" || token.type === "blockquote") {
+        visit(token.tokens ?? [], line);
+      } else {
+        const from = offsets[line];
+        const to =
+          offsets[nextLine + (token.raw.endsWith("\n") ? 0 : 1)] ??
+          source.length;
+        if (token.type === "code") {
+          if (token.codeBlockStyle !== "indented" || !insideMath(from)) {
+            protect(from, to);
+          }
+        } else if (token.raw.includes("`")) {
+          protectInline(from, to);
+        }
+      }
+      line = nextLine;
+    }
+  }
+  visit(new marked.Lexer({ gfm: true }).blockTokens(source), 0);
+
+  parts.push(transform(source.slice(start)));
+  // stripInvalidXmlChars already removed NUL from the source.
+  let index = 0;
+  return format(parts.join("\0")).replace(/\0/g, () => code[index++]);
 }
 
 function prepareDisplayMathContent(raw: string): string {
@@ -311,51 +396,41 @@ function renderKatexHtml(content: string, isBlock: boolean): string {
  * is protected first so literal dollars inside code stay literal.
  */
 export function markdownToDisplayHtml(markdown: string): string {
-  const formulas: ProtectedFormula[] = [];
-  const protectedCode = protectDisplayCode(
-    stripInvalidXmlChars(String(markdown ?? "")).replace(/\r\n?/g, "\n"),
-  );
-  let html = protectedCode.text;
+  const source = stripInvalidXmlChars(String(markdown ?? ""));
+  const { push: pushFormula, restore } = createFormulaStore(source);
+  let html = mapOutsideMarkdownCode(source, (html) => {
+    html = html.replace(
+      /\$\$\$([\s\S]*?)\$\$\$/g,
+      (_match, formula: string) => {
+        return `$$${formula.trim()}$$`;
+      },
+    );
+    // Some models emit double-escaped delimiters: \\( \\) \\[ \\]
+    html = html.replace(/\\\\([()[\]])/g, "\\$1");
+    html = html.replace(/\\\[([\s\S]*?)\\\]/g, (_match, formula: string) =>
+      pushFormula(formula, true),
+    );
+    html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_match, formula: string) =>
+      pushFormula(formula, true),
+    );
+    html = html.replace(
+      new RegExp(
+        `\\\\begin\\{(${DISPLAY_MATH_ENVIRONMENTS})\\}([\\s\\S]*?)\\\\end\\{\\1\\}`,
+        "g",
+      ),
+      (match) => pushFormula(match, true),
+    );
+    html = html.replace(/\\\(([\s\S]*?)\\\)/g, (_match, formula: string) =>
+      pushFormula(formula, false),
+    );
+    html = html.replace(
+      /(^|[^$])\$(?!\$)((?:\\\$|[^$\n])+?)\$(?!\$)/g,
+      (_match, prefix: string, formula: string) =>
+        `${prefix}${pushFormula(formula, false)}`,
+    );
 
-  html = html.replace(/\$\$\$([\s\S]*?)\$\$\$/g, (_match, formula: string) => {
-    return `$$${formula.trim()}$$`;
+    return html;
   });
-  // Some models emit double-escaped delimiters: \\( \\) \\[ \\]
-  html = html.replace(/\\\\([()[\]])/g, "\\$1");
-
-  const pushFormula = (content: string, isBlock: boolean): string => {
-    const placeholder = `AI_BUTLER_FORMULA_${isBlock ? "BLOCK" : "INLINE"}_${formulas.length}_END`;
-    formulas.push({ content: String(content || "").trim(), isBlock });
-    return placeholder;
-  };
-
-  html = html.replace(/\\\[([\s\S]*?)\\\]/g, (_match, formula: string) =>
-    pushFormula(formula, true),
-  );
-  html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_match, formula: string) =>
-    pushFormula(formula, true),
-  );
-  html = html.replace(
-    new RegExp(
-      `\\\\begin\\{(${DISPLAY_MATH_ENVIRONMENTS})\\}([\\s\\S]*?)\\\\end\\{\\1\\}`,
-      "g",
-    ),
-    (match) => pushFormula(match, true),
-  );
-  html = html.replace(/\\\(([\s\S]*?)\\\)/g, (_match, formula: string) =>
-    pushFormula(formula, false),
-  );
-  html = html.replace(
-    /(^|[^$])\$(?!\$)((?:\\\$|[^$\n])+?)\$(?!\$)/g,
-    (_match, prefix: string, formula: string) =>
-      `${prefix}${pushFormula(formula, false)}`,
-  );
-
-  html = html.replace(
-    /AIBUTLERCODEBLOCK(\d+)END/g,
-    (_match, index: string) =>
-      protectedCode.codeBlocks[parseInt(index, 10)] ?? _match,
-  );
 
   marked.setOptions({
     breaks: true,
@@ -368,36 +443,27 @@ export function markdownToDisplayHtml(markdown: string): string {
     html = `<p>${escapeHtml(html)}</p>`;
   }
 
-  const renderFormula = (_match: string, _type: string, index: string) => {
-    const formulaData = formulas[parseInt(index, 10)];
-    if (!formulaData) return _match;
-
-    const content = prepareDisplayMathContent(formulaData.content);
-    if (!content) return "";
-    const isBlock = formulaData.isBlock || requiresDisplayMath(content);
-    try {
-      const rendered = renderKatexHtml(content, isBlock);
-      if (isBlock) {
-        return `<div class="katex-scroll-container">${rendered}</div>`;
+  return restore(
+    html,
+    (raw, block) => {
+      const content = prepareDisplayMathContent(raw);
+      if (!content) return "";
+      const isBlock = block || requiresDisplayMath(content);
+      try {
+        const rendered = renderKatexHtml(content, isBlock);
+        if (isBlock) {
+          return `<div class="katex-scroll-container">${rendered}</div>`;
+        }
+        return `<span class="katex-inline">${rendered}</span>`;
+      } catch {
+        const escapedContent = escapeHtml(content);
+        if (isBlock) {
+          return `<pre class="math-fallback">$$${escapedContent}$$</pre>`;
+        }
+        return `<code class="math-fallback">$${escapedContent}$</code>`;
       }
-      return `<span class="katex-inline">${rendered}</span>`;
-    } catch {
-      const escapedContent = escapeHtml(content);
-      if (isBlock) {
-        return `<pre class="math-fallback">$$${escapedContent}$$</pre>`;
-      }
-      return `<code class="math-fallback">$${escapedContent}$</code>`;
-    }
-  };
-
-  html = html.replace(
-    /<p>\s*AI_BUTLER_FORMULA_BLOCK_(\d+)_END\s*<\/p>/g,
-    (match, index) => renderFormula(match, "BLOCK", index),
-  );
-
-  return html.replace(
-    /AI_BUTLER_FORMULA_(BLOCK|INLINE)_(\d+)_END/g,
-    renderFormula,
+    },
+    false,
   );
 }
 

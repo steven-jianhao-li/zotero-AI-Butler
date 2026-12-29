@@ -84,7 +84,39 @@ function simpleHtmlToMarkdown(html: string): string {
   }
 }
 
-function appendMarkdownNode(node: Node, lines: string[]): void {
+// Keep inline siblings together, but let each block retain its own Markdown.
+function renderNestedBlocks(container: Element): string {
+  const blockSelector =
+    "p, div, pre, blockquote, ul, ol, table, h1, h2, h3, h4, h5, h6";
+  const blocks: string[] = [];
+  let inline = "";
+  function flushInline() {
+    const text = inline.trim();
+    if (text) blocks.push(text);
+    inline = "";
+  }
+
+  for (const child of Array.from(container.childNodes)) {
+    if (!child) continue;
+    if (child.nodeType === 3) inline += child.textContent;
+    if (child.nodeType !== 1) continue;
+    const element = child as Element;
+    if (element.matches(blockSelector) || element.querySelector("pre.math")) {
+      flushInline();
+      appendMarkdownNode(element, blocks);
+    } else {
+      inline += element.localName === "br" ? "\n" : element.textContent;
+    }
+  }
+  flushInline();
+  return blocks.join("\n\n");
+}
+
+function appendMarkdownNode(
+  node: Node,
+  lines: string[],
+  listMarker = "- ",
+): void {
   if (node.nodeType === 3) {
     const text = (node.textContent || "").trim();
     if (text) lines.push(text);
@@ -100,8 +132,31 @@ function appendMarkdownNode(node: Node, lines: string[]): void {
     lines.push(`${"#".repeat(Number(tag.slice(1)))} ${text}`);
     return;
   }
-  if (tag === "li") {
-    lines.push(`- ${text}`);
+  if (tag === "ol" && element.querySelector("pre.math")) {
+    let number = (element as HTMLOListElement).start;
+    for (const item of Array.from(element.children)) {
+      if (item.localName === "li")
+        appendMarkdownNode(item, lines, `${number++}. `);
+    }
+    return;
+  }
+  if (tag === "li" || tag === "blockquote") {
+    if (!element.querySelector("pre.math")) {
+      lines.push(tag === "li" ? listMarker + text : text);
+      return;
+    }
+    const body = renderNestedBlocks(element);
+    if (tag === "li") {
+      const indent = " ".repeat(listMarker.length);
+      lines.push(listMarker + body.replace(/\n(?=.)/g, `\n${indent}`));
+    } else {
+      lines.push(
+        body
+          .split("\n")
+          .map((line) => (line ? `> ${line}` : ">"))
+          .join("\n"),
+      );
+    }
     return;
   }
   if (tag === "pre") {
@@ -119,7 +174,7 @@ function appendMarkdownNode(node: Node, lines: string[]): void {
     }
     return;
   }
-  if (["p", "blockquote"].includes(tag)) {
+  if (tag === "p") {
     lines.push(text);
     return;
   }
